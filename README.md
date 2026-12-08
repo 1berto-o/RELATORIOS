@@ -47,7 +47,16 @@ pytest -q
 
 ## Hospedagem
 
-Ver `docs/DEPLOY.md` (Cloudflare Pages + Render).
+Ver `docs/DEPLOY.md` (Cloudflare Workers + Render).
+
+Frontend (Cloudflare Workers):
+
+```bash
+cd frontend
+npm run deploy
+```
+
+Publicar sempre o build em `frontend/dist` (nunca a pasta `src` de desenvolvimento).
 
 ## Limitações
 

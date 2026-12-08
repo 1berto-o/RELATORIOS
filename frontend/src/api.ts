@@ -24,6 +24,12 @@ async function parseError(res: Response): Promise<string> {
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  if (!API_BASE) {
+    throw new Error(
+      "API não configurada. Defina VITE_API_BASE_URL no build (URL do backend incluindo /api)."
+    );
+  }
+
   const headers = new Headers(init?.headers ?? undefined);
   if (init?.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
