@@ -1,0 +1,20 @@
+# Blueprint opcional para o Render.
+
+services:
+  - type: web
+    name: gestor-bp-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHONPATH
+        value: .
+      - key: APP_ENV
+        value: production
+      - key: MAX_UPLOAD_MB
+        value: "15"
+      - key: FRONTEND_ORIGIN
+        sync: false

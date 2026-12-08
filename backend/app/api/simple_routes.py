@@ -1,0 +1,149 @@
+"""API simplificada: importação em memória + consulta em 2 telas."""
+
+from __future__ import annotations
+
+from datetime import date
+from threading import Lock
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+
+from app.core.config import Settings, get_settings
+from app.services.deadline import compute_deadline, today_sao_paulo
+from app.services.simple_excel import load_workbook_bytes
+from app.services.simple_store import AttendanceDetail, CompanyCard, clear_state, get_state, set_state
+
+router = APIRouter()
+
+_XLSX_MAGIC = b"PK"  # ZIP container used by .xlsx
+_import_lock = Lock()
+
+
+def _serialize_attendance(a: AttendanceDetail, *, today: date | None = None) -> dict:
+    prazo = compute_deadline(a.data_execucao, a.porte, today=today)
+    return {
+        "atendimento_id": a.atendimento_id,
+        "porte": a.porte or "Não informado",
+        "data_execucao": a.data_execucao,
+        "data_execucao_label": (
+            a.data_execucao if a.data_execucao else "Data de execução não informada"
+        ),
+        "prazo": prazo,
+    }
+
+
+def _serialize_company(c: CompanyCard, *, today: date | None = None) -> dict:
+    atendimentos = [_serialize_attendance(a, today=today) for a in c.atendimentos]
+    return {
+        "company_key": c.company_key,
+        "nome": c.nome,
+        "porte": c.porte or "Não informado",
+        "shared": c.shared,
+        "atendimentos_count": len(atendimentos),
+        "atendimentos": atendimentos,
+    }
+
+
+@router.get("/health")
+def health() -> dict:
+    """Health check público, sem dados da planilha."""
+    return {"status": "ok"}
+
+
+@router.get("/status")
+def status() -> dict:
+    state = get_state()
+    return {
+        "loaded": bool(state.source_filename),
+        "source_filename": state.source_filename,
+        "stats": state.stats,
+        "funcionarios": len(state.employees),
+        "shared_memory": True,
+        "note": (
+            "Os dados ficam apenas em memória e são compartilhados por todos os visitantes. "
+            "Uma reinicialização da API exige nova importação."
+        ),
+    }
+
+
+@router.post("/import")
+async def import_excel(
+    file: UploadFile = File(...),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    name = (file.filename or "").strip() or "planilha.xlsx"
+    lower = name.lower()
+    if not lower.endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Envie um arquivo Excel no formato .xlsx.")
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Arquivo vazio.")
+    if len(raw) > settings.max_upload_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Arquivo excede o limite de {settings.max_upload_mb} MB.",
+        )
+    if not raw.startswith(_XLSX_MAGIC):
+        raise HTTPException(status_code=400, detail="Arquivo inválido. Esperado um .xlsx válido.")
+
+    if not _import_lock.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe uma importação em andamento. Aguarde a conclusão.",
+        )
+    try:
+        try:
+            state = load_workbook_bytes(raw, name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception:
+            raise HTTPException(
+                status_code=400,
+                detail="Não foi possível ler a planilha. Verifique o arquivo e tente novamente.",
+            ) from None
+        set_state(state)
+    finally:
+        _import_lock.release()
+
+    return {
+        "ok": True,
+        "message": "Importação concluída. Os dados anteriores foram substituídos.",
+        "source_filename": state.source_filename,
+        "stats": state.stats,
+    }
+
+
+@router.delete("/data")
+def clear_data() -> dict:
+    clear_state()
+    return {"ok": True, "message": "Dados em memória removidos."}
+
+
+@router.get("/funcionarios")
+def list_funcionarios(q: str | None = None) -> dict:
+    state = get_state()
+    items = state.employees
+    if q and q.strip():
+        needle = q.strip().lower()
+        items = [e for e in items if needle in e.nome.lower()]
+    return {
+        "loaded": bool(state.source_filename),
+        "source_filename": state.source_filename,
+        "items": [{"id": e.id, "nome": e.nome} for e in items],
+    }
+
+
+@router.get("/funcionarios/{employee_id}/empresas")
+def list_empresas(employee_id: str) -> dict:
+    state = get_state()
+    employee = next((e for e in state.employees if e.id == employee_id), None)
+    if not employee:
+        raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
+    companies = state.companies_by_employee.get(employee_id, [])
+    today = today_sao_paulo()
+    return {
+        "funcionario": {"id": employee.id, "nome": employee.nome},
+        "referencia": today.isoformat(),
+        "timezone": "America/Sao_Paulo",
+        "items": [_serialize_company(c, today=today) for c in companies],
+    }
