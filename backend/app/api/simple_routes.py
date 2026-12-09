@@ -129,7 +129,15 @@ def list_funcionarios(q: str | None = None) -> dict:
     return {
         "loaded": bool(state.source_filename),
         "source_filename": state.source_filename,
-        "items": [{"id": e.id, "nome": e.nome} for e in items],
+        "items": [
+            {
+                "id": e.id,
+                "nome": e.nome,
+                # Empresas distintas já filtradas (produto + Aceito/Em execução).
+                "empresas_count": len(state.companies_by_employee.get(e.id, [])),
+            }
+            for e in items
+        ],
     }
 
 

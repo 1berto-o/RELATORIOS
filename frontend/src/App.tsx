@@ -253,7 +253,7 @@ export default function App() {
             </button>
           ) : null}
           <div className="screen-titles">
-            <h1>{screen === "funcionarios" ? "Funcionários" : "Empresas em execução"}</h1>
+            {screen === "funcionarios" ? <h1>Funcionários</h1> : null}
             {screen === "empresas" && selectedFunc ? (
               <p className="context">{selectedFunc.nome}</p>
             ) : null}
@@ -302,7 +302,14 @@ export default function App() {
                         className="person-card"
                         onClick={() => void openFuncionario(f)}
                       >
-                        <span className="person-name">{f.nome}</span>
+                        <span className="person-name">
+                          {f.nome}
+                          <span className="person-meta">
+                            {" · "}
+                            {f.empresas_count}{" "}
+                            {f.empresas_count === 1 ? "empresa" : "empresas"}
+                          </span>
+                        </span>
                       </button>
                     ))}
                   </div>

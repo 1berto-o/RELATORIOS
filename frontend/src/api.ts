@@ -47,7 +47,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export type Funcionario = { id: string; nome: string };
+export type Funcionario = { id: string; nome: string; empresas_count: number };
 
 export type PrazoInfo = {
   data_execucao: string | null;

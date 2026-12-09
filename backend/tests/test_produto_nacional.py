@@ -153,9 +153,13 @@ def test_import_keeps_only_authorized_products(client, tmp_path: Path):
     assert "Diego Alves" not in nomes
 
     ana = next(f for f in funcs if f["nome"] == "Ana Silva")
+    assert ana["empresas_count"] == 1
+    bruno = next(f for f in funcs if f["nome"] == "Bruno Costa")
+    assert bruno["empresas_count"] == 1
     empresas = client.get(f"/api/funcionarios/{ana['id']}/empresas").json()["items"]
-    assert len(empresas) == 1
+    assert len(empresas) == ana["empresas_count"]
     assert empresas[0]["nome"] == "Empresa Alpha Ltda"
+    assert empresas[0]["atendimentos_count"] == 2
     assert {a["atendimento_id"] for a in empresas[0]["atendimentos"]} == {"M1", "E1"}
     assert "S1" not in {a["atendimento_id"] for a in empresas[0]["atendimentos"]}
 

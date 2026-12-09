@@ -14,7 +14,9 @@ def test_app_tsx_without_redundant_copy():
     assert "Ver empresas em execução" not in content
     assert "Nenhuma planilha carregada — importe o Excel para consultar." not in content
 
-    # Títulos de navegação permanecem.
+    # Título da primeira tela e importação permanecem; título da 2ª tela removido.
     assert "Funcionários" in content
-    assert "Empresas em execução" in content
+    assert 'Empresas em execução"' not in content
+    assert ">Empresas em execução<" not in content
     assert "Importar planilha Excel" in content
+    assert "empresas_count" in content

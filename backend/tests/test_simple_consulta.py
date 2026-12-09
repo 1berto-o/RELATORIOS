@@ -133,8 +133,9 @@ def test_import_filters_and_deadlines(client, tmp_path):
     assert nomes == {"Ana Silva", "Bruno Costa"}
 
     ana = next(f for f in funcs if f["nome"] == "Ana Silva")
+    assert ana["empresas_count"] == 1
     ana_emp = client.get(f"/api/funcionarios/{ana['id']}/empresas").json()["items"]
-    assert len(ana_emp) == 1
+    assert len(ana_emp) == ana["empresas_count"]
     assert ana_emp[0]["nome"] == "Empresa Alpha Ltda"
     assert ana_emp[0]["atendimentos_count"] == 2
 
@@ -148,7 +149,9 @@ def test_import_filters_and_deadlines(client, tmp_path):
     assert by_id["A2"]["porte"] == "Pequeno Porte"
 
     bruno = next(f for f in funcs if f["nome"] == "Bruno Costa")
+    assert bruno["empresas_count"] == 2
     bruno_emp = client.get(f"/api/funcionarios/{bruno['id']}/empresas").json()["items"]
+    assert len(bruno_emp) == bruno["empresas_count"]
     nomes_b = {e["nome"] for e in bruno_emp}
     assert "Empresa Alpha Ltda" in nomes_b
     assert "Empresa Delta" in nomes_b
