@@ -28,6 +28,7 @@ def test_consulta_and_import_without_auth(client, tmp_path: Path):
             "RAZÃO SOCIAL",
             "CLIENTE",
             "PORTE RECEITA",
+            "PRODUTO NACIONAL",
             "DATA DE EXECUÇÃO",
         ]
     )
@@ -40,6 +41,7 @@ def test_consulta_and_import_without_auth(client, tmp_path: Path):
             "Empresa Alpha",
             "Alpha",
             "Micro Empresa",
+            "NOVO B+P MANUFATURA ENXUTA",
             "2026-01-01",
         ]
     )

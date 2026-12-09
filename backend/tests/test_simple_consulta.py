@@ -22,6 +22,7 @@ def _write_sample(path: Path) -> None:
         "CLIENTE",
         "PORTE RECEITA",
         "PORTE CONTRATAÇÃO",
+        "PRODUTO NACIONAL",
         "DATA DE EXECUÇÃO",
         "DATA DE EMISSÃO",
         "DATA DE NEGOCIAÇÃO",
@@ -38,6 +39,7 @@ def _write_sample(path: Path) -> None:
             "Alpha",
             "Micro Empresa",
             "Micro Empresa",
+            "NOVO B+P MANUFATURA ENXUTA",
             "2026-01-01",
             "2024-06-10",
             "2024-08-01",
@@ -54,6 +56,7 @@ def _write_sample(path: Path) -> None:
             "Alpha",
             "Pequeno Porte",
             None,
+            "NOVO B+P EFICIÊNCIA ENERGÉTICA",
             "2026-02-01",
             "2025-01-02",
             "2025-01-10",
@@ -70,6 +73,7 @@ def _write_sample(path: Path) -> None:
             "Beta",
             "Demais",
             "Demais",
+            "NOVO B+P MANUFATURA ENXUTA",
             "2024-01-01",
             "2024-01-01",
             "2024-01-02",
@@ -86,6 +90,7 @@ def _write_sample(path: Path) -> None:
             "Gamma",
             "Pequeno Porte",
             None,
+            "NOVO B+P MANUFATURA ENXUTA",
             "2023-01-01",
             "2023-01-01",
             "2023-01-02",
@@ -102,6 +107,7 @@ def _write_sample(path: Path) -> None:
             "Delta",
             "Demais",
             "Demais",
+            "NOVO B+P MANUFATURA ENXUTA",
             None,
             None,
             "2024-03-01",
@@ -173,24 +179,27 @@ def test_reference_workbook_em_execucao_only(client, reference_xlsx: Path):
         )
     assert resp.status_code == 200, resp.text
     stats = resp.json()["stats"]
-    assert stats["funcionarios"] == 20
+    assert stats["funcionarios"] == 15
+    assert stats["atendimentos_em_execucao"] == 65
 
     atd = pd.read_excel(reference_xlsx, sheet_name="Atendimentos", dtype=object)
-    expected = int((atd["STATUS"].astype(str).str.strip() == "Aceito/Em execução").sum())
+    em = atd[atd["STATUS"].astype(str).str.strip() == "Aceito/Em execução"]
+    auth = {
+        "NOVO B+P MANUFATURA ENXUTA",
+        "NOVO B+P EFICIÊNCIA ENERGÉTICA",
+    }
+    expected = int(em["PRODUTO NACIONAL"].astype(str).str.strip().isin(auth).sum())
     assert stats["atendimentos_em_execucao"] == expected
 
     funcs = client.get("/api/funcionarios").json()["items"]
-    assert len(funcs) == 20
+    assert len(funcs) == 15
 
-    sample = next(f for f in funcs if f["nome"] == "GABRIEL MARASCHIN DOS SANTOS")
+    sample = funcs[0]
     empresas = client.get(f"/api/funcionarios/{sample['id']}/empresas").json()["items"]
     assert empresas
-    multi = next(e for e in empresas if e["atendimentos_count"] > 1)
-    assert len(multi["atendimentos"]) == multi["atendimentos_count"]
-    dates = [a["prazo"]["data_final_prevista"] for a in multi["atendimentos"] if a["prazo"]["pode_calcular"]]
-    assert len(dates) == len(set(dates)) or len(dates) >= 1
 
     for emp in empresas:
+        assert len(emp["atendimentos"]) == emp["atendimentos_count"]
         for a in emp["atendimentos"]:
             if a["data_execucao"]:
                 expected_due = compute_deadline(a["data_execucao"], a["porte"], today=date.today())
@@ -223,6 +232,7 @@ def test_replace_import(client, tmp_path):
             "CLIENTE",
             "PORTE RECEITA",
             "PORTE CONTRATAÇÃO",
+            "PRODUTO NACIONAL",
             "DATA DE EXECUÇÃO",
         ]
     )
@@ -236,6 +246,7 @@ def test_replace_import(client, tmp_path):
             "Zeta",
             "Demais",
             None,
+            "NOVO B+P MANUFATURA ENXUTA",
             (date.today() - timedelta(days=10)).isoformat(),
         ]
     )

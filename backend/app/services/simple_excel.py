@@ -77,6 +77,30 @@ def _porte(row: pd.Series) -> str | None:
     return _text(row.get("PORTE RECEITA")) or _text(row.get("PORTE CONTRATAÇÃO"))
 
 
+# Produtos nacionais autorizados (comparação exacta após normalização).
+AUTHORIZED_PRODUCTS = (
+    "NOVO B+P MANUFATURA ENXUTA",
+    "NOVO B+P EFICIÊNCIA ENERGÉTICA",
+)
+
+
+def _norm_product(v: Any) -> str | None:
+    """Normaliza PRODUTO NACIONAL: trim, colapsa espaços/quebras e casefold."""
+    text = _text(v)
+    if not text:
+        return None
+    text = re.sub(r"\s+", " ", text).strip()
+    return text.casefold() or None
+
+
+AUTHORIZED_PRODUCTS_NORM = {_norm_product(p) for p in AUTHORIZED_PRODUCTS}
+
+
+def _is_authorized_product(v: Any) -> bool:
+    norm = _norm_product(v)
+    return bool(norm) and norm in AUTHORIZED_PRODUCTS_NORM
+
+
 def load_workbook_bytes(data: bytes, filename: str) -> AppState:
     return _load_from_handle(BytesIO(data), filename)
 
@@ -98,6 +122,7 @@ def _load_from_handle(handle: BinaryIO, filename: str) -> AppState:
         "STATUS",
         "CONSULTORES",
         "DATA DE EXECUÇÃO",
+        "PRODUTO NACIONAL",
     }
     missing = sorted(required - set(atd.columns))
     if missing:
@@ -107,6 +132,8 @@ def _load_from_handle(handle: BinaryIO, filename: str) -> AppState:
     atd = atd.loc[mask].copy()
 
     em_exec = atd[atd["STATUS"].map(lambda v: _text(v) == STATUS_EM_EXECUCAO)].copy()
+    # Apenas os dois produtos nacionais autorizados entram na consulta.
+    em_exec = em_exec[em_exec["PRODUTO NACIONAL"].map(_is_authorized_product)].copy()
 
     employees: dict[str, dict[str, Any]] = {}
 

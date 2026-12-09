@@ -1,0 +1,20 @@
+"""Garante remoção dos textos redundantes especificados na UI."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+
+def test_app_tsx_without_redundant_copy():
+    app = Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.tsx"
+    content = app.read_text(encoding="utf-8")
+
+    assert "Acompanhamento operacional de prazos" not in content
+    assert "Planilha:" not in content
+    assert "Ver empresas em execução" not in content
+    assert "Nenhuma planilha carregada — importe o Excel para consultar." not in content
+
+    # Títulos de navegação permanecem.
+    assert "Funcionários" in content
+    assert "Empresas em execução" in content
+    assert "Importar planilha Excel" in content

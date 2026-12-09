@@ -103,7 +103,6 @@ function AttendanceBlock({
 export default function App() {
   const [screen, setScreen] = useState<Screen>("funcionarios");
   const [loaded, setLoaded] = useState(false);
-  const [sourceName, setSourceName] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([]);
   const [selectedFunc, setSelectedFunc] = useState<Funcionario | null>(null);
@@ -133,7 +132,6 @@ export default function App() {
     try {
       const data = await fetchFuncionarios(q);
       setLoaded(data.loaded);
-      setSourceName(data.source_filename);
       setFuncionarios(data.items);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Falha ao carregar funcionários.");
@@ -146,7 +144,6 @@ export default function App() {
     try {
       const st = await fetchStatus();
       setLoaded(st.loaded);
-      setSourceName(st.source_filename);
     } catch {
       /* ignore */
     }
@@ -186,7 +183,6 @@ export default function App() {
     try {
       const result = await importExcel(file);
       setMessage(result.message);
-      setSourceName(result.source_filename);
       setLoaded(true);
       setScreen("funcionarios");
       setSelectedFunc(null);
@@ -229,7 +225,6 @@ export default function App() {
       <header className="topbar">
         <div className="brand-block">
           <p className="brand">GESTOR B+P</p>
-          <p className="subtitle">Acompanhamento operacional de prazos</p>
         </div>
         <div className="import-block">
           <input
@@ -247,11 +242,6 @@ export default function App() {
           >
             {importing ? "Importando…" : "Importar planilha Excel"}
           </button>
-          {sourceName ? (
-            <p className="source-line">Planilha: {sourceName}</p>
-          ) : (
-            <p className="source-line muted">Nenhuma planilha carregada — importe o Excel para consultar.</p>
-          )}
         </div>
       </header>
 
@@ -313,7 +303,6 @@ export default function App() {
                         onClick={() => void openFuncionario(f)}
                       >
                         <span className="person-name">{f.nome}</span>
-                        <span className="person-action">Ver empresas em execução</span>
                       </button>
                     ))}
                   </div>
