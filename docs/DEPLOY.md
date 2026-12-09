@@ -97,6 +97,10 @@ Variáveis:
 | `MAX_UPLOAD_MB` | Não | padrão `15` |
 | `PYTHONPATH` | Sim | `.` |
 | `PORT` | Automática | fornecida pelo Render |
+| `SGT_INTEGRATION_TOKEN` | Para sync SGT | Bearer da API de integração (somente backend) |
+| `SGT_API_BASE_URL` | Não | padrão `https://api.sgt.isitics.com` |
+| `SGT_HTTP_TIMEOUT` | Não | padrão `45` |
+| `SGT_PAGE_LIMIT` | Não | padrão `100` |
 
 Alternativa: blueprint `render.yaml` na raiz.
 

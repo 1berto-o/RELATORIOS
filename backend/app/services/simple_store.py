@@ -8,6 +8,8 @@ from typing import Any
 
 
 STATUS_EM_EXECUCAO = "Aceito/Em execução"
+UNASSIGNED_EMPLOYEE_ID = "__sem_consultor__"
+UNASSIGNED_EMPLOYEE_NAME = "Sem consultor identificado"
 
 
 @dataclass
@@ -19,6 +21,12 @@ class AttendanceDetail:
     data_emissao: str | None = None
     data_negociacao: str | None = None
     data_aceitacao: str | None = None
+    status: str | None = None
+    produto_nacional: str | None = None
+    sem_consultor: bool = False
+    shared: bool = False
+    ultimo_consultor_id: str | None = None
+    ultimo_consultor_nome: str | None = None
 
 
 @dataclass
@@ -39,6 +47,8 @@ class EmployeeCard:
 @dataclass
 class AppState:
     source_filename: str | None = None
+    source_kind: str | None = None  # excel | sgt
+    synced_at: str | None = None
     employees: list[EmployeeCard] = field(default_factory=list)
     companies_by_employee: dict[str, list[CompanyCard]] = field(default_factory=dict)
     company_index: dict[tuple[str, str], CompanyCard] = field(default_factory=dict)

@@ -4,6 +4,7 @@ import {
   fetchFuncionarios,
   fetchStatus,
   importExcel,
+  syncSgt,
   type AtendimentoPrazo,
   type EmpresaCard,
   type Funcionario,
@@ -24,6 +25,13 @@ function formatDateLabel(value: string | null | undefined): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (m) return `${m[3]}/${m[2]}/${m[1]}`;
   return value;
+}
+
+function formatSyncedAt(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
 }
 
 function statusClass(status: string): string {
@@ -57,13 +65,17 @@ function AttendanceBlock({
   }
 
   return (
-    <div className={`atendimento-row status-${status}`}>
+    <div className={`atendimento-row status-${status}${a.sem_consultor ? " sem-consultor" : ""}`}>
       {showIndex ? (
         <p className="atd-label">
           Atendimento {index + 1}
           <span>ID {a.atendimento_id}</span>
         </p>
-      ) : null}
+      ) : (
+        <p className="atd-label">
+          <span>ID {a.atendimento_id}</span>
+        </p>
+      )}
 
       <div className="meta-grid">
         <div>
@@ -80,6 +92,18 @@ function AttendanceBlock({
           <span className="meta-label">Data final prevista</span>
           <span className="meta-value">{podeCalcular ? formatDateLabel(due) : "—"}</span>
         </div>
+        {a.status ? (
+          <div>
+            <span className="meta-label">Status</span>
+            <span className="meta-value">{a.status}</span>
+          </div>
+        ) : null}
+        {a.produto_nacional ? (
+          <div>
+            <span className="meta-label">Produto</span>
+            <span className="meta-value">{a.produto_nacional}</span>
+          </div>
+        ) : null}
       </div>
 
       <div className="prazo-row">
@@ -95,6 +119,10 @@ function AttendanceBlock({
         ) : (
           <span className="badge badge-none">Não iniciada</span>
         )}
+        {a.shared ? <span className="badge badge-shared">Compartilhado</span> : null}
+        {a.sem_consultor ? (
+          <span className="badge badge-none">Sem consultor identificado</span>
+        ) : null}
       </div>
     </div>
   );
@@ -103,6 +131,9 @@ function AttendanceBlock({
 export default function App() {
   const [screen, setScreen] = useState<Screen>("funcionarios");
   const [loaded, setLoaded] = useState(false);
+  const [sgtConfigured, setSgtConfigured] = useState(false);
+  const [sourceKind, setSourceKind] = useState<string | null>(null);
+  const [syncedAt, setSyncedAt] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([]);
   const [selectedFunc, setSelectedFunc] = useState<Funcionario | null>(null);
@@ -110,6 +141,7 @@ export default function App() {
   const [todayIso, setTodayIso] = useState(() => todaySaoPauloIso());
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -132,6 +164,8 @@ export default function App() {
     try {
       const data = await fetchFuncionarios(q);
       setLoaded(data.loaded);
+      setSourceKind(data.source_kind ?? null);
+      setSyncedAt(data.synced_at ?? null);
       setFuncionarios(data.items);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Falha ao carregar funcionários.");
@@ -144,6 +178,9 @@ export default function App() {
     try {
       const st = await fetchStatus();
       setLoaded(st.loaded);
+      setSgtConfigured(Boolean(st.sgt_configured));
+      setSourceKind(st.source_kind ?? null);
+      setSyncedAt(st.synced_at ?? null);
     } catch {
       /* ignore */
     }
@@ -170,7 +207,7 @@ export default function App() {
     }
     if (loaded) {
       const ok = window.confirm(
-        "Já existe uma planilha carregada. A nova importação substituirá todos os dados atuais. Continuar?"
+        "Já existem dados carregados. A nova importação substituirá todos os dados atuais. Continuar?"
       );
       if (!ok) {
         if (fileRef.current) fileRef.current.value = "";
@@ -184,6 +221,8 @@ export default function App() {
       const result = await importExcel(file);
       setMessage(result.message);
       setLoaded(true);
+      setSourceKind(result.source_kind ?? "excel");
+      setSyncedAt(null);
       setScreen("funcionarios");
       setSelectedFunc(null);
       setEmpresas([]);
@@ -194,6 +233,35 @@ export default function App() {
     } finally {
       setImporting(false);
       if (fileRef.current) fileRef.current.value = "";
+    }
+  }
+
+  async function onSyncSgt() {
+    if (loaded) {
+      const ok = window.confirm(
+        "A sincronização com o SGT substituirá os dados atuais em memória. Continuar?"
+      );
+      if (!ok) return;
+    }
+    setSyncing(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const result = await syncSgt();
+      setMessage(result.message);
+      setLoaded(true);
+      setSourceKind(result.source_kind ?? "sgt");
+      setSyncedAt(result.synced_at ?? null);
+      setScreen("funcionarios");
+      setSelectedFunc(null);
+      setEmpresas([]);
+      setQuery("");
+      await refreshFuncionarios();
+      await refreshStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Erro na sincronização SGT.");
+    } finally {
+      setSyncing(false);
     }
   }
 
@@ -220,11 +288,21 @@ export default function App() {
     setEmpresas([]);
   }
 
+  const syncedLabel = formatSyncedAt(syncedAt);
+  const sourceLabel =
+    sourceKind === "sgt" ? "SGT" : sourceKind === "excel" ? "Excel" : null;
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-block">
           <p className="brand">GESTOR B+P</p>
+          {loaded && sourceLabel ? (
+            <p className="source-meta">
+              Fonte: {sourceLabel}
+              {syncedLabel ? ` · Atualizado em ${syncedLabel}` : null}
+            </p>
+          ) : null}
         </div>
         <div className="import-block">
           <input
@@ -234,14 +312,29 @@ export default function App() {
             className="file-input"
             onChange={(e) => void onPickFile(e.target.files?.[0])}
           />
-          <button
-            type="button"
-            className="btn-import"
-            disabled={importing}
-            onClick={() => fileRef.current?.click()}
-          >
-            {importing ? "Importando…" : "Importar planilha Excel"}
-          </button>
+          <div className="action-row">
+            <button
+              type="button"
+              className="btn-import"
+              disabled={importing || syncing}
+              onClick={() => fileRef.current?.click()}
+            >
+              {importing ? "Importando…" : "Importar planilha Excel"}
+            </button>
+            <button
+              type="button"
+              className="btn-sync"
+              disabled={syncing || importing || !sgtConfigured}
+              title={
+                sgtConfigured
+                  ? "Sincronizar atendimentos e consultores a partir do SGT"
+                  : "Integração SGT não configurada no servidor"
+              }
+              onClick={() => void onSyncSgt()}
+            >
+              {syncing ? "Sincronizando SGT…" : "Sincronizar SGT"}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -255,23 +348,31 @@ export default function App() {
           <div className="screen-titles">
             {screen === "funcionarios" ? <h1>Funcionários</h1> : null}
             {screen === "empresas" && selectedFunc ? (
-              <p className="context">{selectedFunc.nome}</p>
+              <p className="context">
+                {selectedFunc.nome}
+                {selectedFunc.sem_consultor ? (
+                  <span className="context-note"> · sem vínculo por produção apropriada</span>
+                ) : null}
+              </p>
             ) : null}
           </div>
         </div>
 
         {message ? <div className="banner ok">{message}</div> : null}
         {error ? <div className="banner err">{error}</div> : null}
-        {busy && !importing ? <div className="banner info">Carregando…</div> : null}
+        {busy && !importing && !syncing ? <div className="banner info">Carregando…</div> : null}
 
         {screen === "funcionarios" ? (
           <section className="panel plain">
             {!loaded ? (
               <div className="empty">
-                <p>Não há planilha carregada na memória da API.</p>
-                <p>Importe o arquivo Excel (.xlsx) para consultar os funcionários e empresas em execução.</p>
+                <p>Não há dados carregados na memória da API.</p>
+                <p>
+                  Sincronize com o SGT ou importe um arquivo Excel (.xlsx) para consultar os
+                  funcionários e empresas em execução.
+                </p>
                 <p className="empty-note">
-                  Após reinícios do servidor, a planilha precisa ser importada novamente.
+                  Após reinícios do servidor, é necessário sincronizar ou importar novamente.
                 </p>
               </div>
             ) : (
@@ -299,11 +400,14 @@ export default function App() {
                       <button
                         key={f.id}
                         type="button"
-                        className="person-card"
+                        className={`person-card${f.sem_consultor ? " person-unassigned" : ""}`}
                         onClick={() => void openFuncionario(f)}
                       >
                         <span className="person-name">{f.nome}</span>
-                        <span className="person-empresas" aria-label={`${f.empresas_count} ${f.empresas_count === 1 ? "empresa" : "empresas"}`}>
+                        <span
+                          className="person-empresas"
+                          aria-label={`${f.empresas_count} ${f.empresas_count === 1 ? "empresa" : "empresas"}`}
+                        >
                           <span className="person-empresas-count">{f.empresas_count}</span>
                           <span className="person-empresas-label">
                             {f.empresas_count === 1 ? "empresa" : "empresas"}
@@ -330,6 +434,7 @@ export default function App() {
                   <article key={e.company_key} className="company-card">
                     <header className="company-head">
                       <h2>{e.nome}</h2>
+                      {e.shared ? <span className="badge badge-shared">Compartilhada</span> : null}
                     </header>
                     {e.atendimentos.map((a, idx) => (
                       <AttendanceBlock

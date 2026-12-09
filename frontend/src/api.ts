@@ -90,7 +90,12 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export type Funcionario = { id: string; nome: string; empresas_count: number };
+export type Funcionario = {
+  id: string;
+  nome: string;
+  empresas_count: number;
+  sem_consultor?: boolean;
+};
 
 export type PrazoInfo = {
   data_execucao: string | null;
@@ -112,6 +117,12 @@ export type AtendimentoPrazo = {
   porte: string;
   data_execucao: string | null;
   data_execucao_label: string;
+  status?: string | null;
+  produto_nacional?: string | null;
+  sem_consultor?: boolean;
+  shared?: boolean;
+  ultimo_consultor_id?: string | null;
+  ultimo_consultor_nome?: string | null;
   prazo: PrazoInfo;
 };
 
@@ -127,8 +138,11 @@ export type EmpresaCard = {
 export type StatusResp = {
   loaded: boolean;
   source_filename: string | null;
+  source_kind?: string | null;
+  synced_at?: string | null;
   stats: Record<string, number>;
   funcionarios: number;
+  sgt_configured?: boolean;
   shared_memory?: boolean;
   note?: string;
 };
@@ -136,9 +150,13 @@ export type StatusResp = {
 export const fetchStatus = () => api<StatusResp>("/status");
 
 export const fetchFuncionarios = (q?: string) =>
-  api<{ loaded: boolean; source_filename: string | null; items: Funcionario[] }>(
-    `/funcionarios${q ? `?q=${encodeURIComponent(q)}` : ""}`
-  );
+  api<{
+    loaded: boolean;
+    source_filename: string | null;
+    source_kind?: string | null;
+    synced_at?: string | null;
+    items: Funcionario[];
+  }>(`/funcionarios${q ? `?q=${encodeURIComponent(q)}` : ""}`);
 
 export const fetchEmpresas = (employeeId: string) =>
   api<{ funcionario: Funcionario; referencia: string; items: EmpresaCard[] }>(
@@ -153,6 +171,19 @@ export async function importExcel(file: File) {
     ok: boolean;
     message: string;
     source_filename: string;
+    source_kind?: string;
     stats: Record<string, number>;
   }>("/import", { method: "POST", body: form });
+}
+
+export async function syncSgt() {
+  await ensureApiAwake();
+  return api<{
+    ok: boolean;
+    message: string;
+    source_filename: string;
+    source_kind?: string;
+    synced_at?: string | null;
+    stats: Record<string, number>;
+  }>("/sync/sgt", { method: "POST" });
 }

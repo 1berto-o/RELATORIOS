@@ -11,8 +11,8 @@ settings = get_settings()
 
 app = FastAPI(
     title=settings.app_name,
-    version="2.2.0",
-    description="Consulta operacional pública — funcionários e empresas em execução.",
+    version="2.3.0",
+    description="Consulta operacional pública — Excel ou sincronização SGT.",
     docs_url=None if settings.is_production else "/docs",
     redoc_url=None if settings.is_production else "/redoc",
     openapi_url=None if settings.is_production else "/openapi.json",

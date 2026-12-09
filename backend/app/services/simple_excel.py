@@ -205,12 +205,15 @@ def _load_from_handle(handle: BinaryIO, filename: str) -> AppState:
 
     return AppState(
         source_filename=filename,
+        source_kind="excel",
+        synced_at=None,
         employees=employee_cards,
         companies_by_employee=companies_by_employee,
         company_index=company_index,
         stats={
             "funcionarios": len(employee_cards),
             "atendimentos_em_execucao": int(len(em_exec)),
+            "atendimentos_sem_consultor": 0,
             "empresas_distintas": len({key for (_, key) in company_index}),
         },
     )

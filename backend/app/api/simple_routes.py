@@ -1,4 +1,4 @@
-"""API simplificada: importação em memória + consulta em 2 telas."""
+"""API simplificada: importação Excel + sincronização SGT em memória."""
 
 from __future__ import annotations
 
@@ -9,13 +9,23 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 from app.core.config import Settings, get_settings
 from app.services.deadline import compute_deadline, today_sao_paulo
+from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
+from app.services.sgt_sync import sync_from_sgt
 from app.services.simple_excel import load_workbook_bytes
-from app.services.simple_store import AttendanceDetail, CompanyCard, clear_state, get_state, set_state
+from app.services.simple_store import (
+    UNASSIGNED_EMPLOYEE_ID,
+    AttendanceDetail,
+    CompanyCard,
+    clear_state,
+    get_state,
+    set_state,
+)
 
 router = APIRouter()
 
 _XLSX_MAGIC = b"PK"  # ZIP container used by .xlsx
 _import_lock = Lock()
+_sync_lock = Lock()
 
 
 def _serialize_attendance(a: AttendanceDetail, *, today: date | None = None) -> dict:
@@ -27,6 +37,12 @@ def _serialize_attendance(a: AttendanceDetail, *, today: date | None = None) -> 
         "data_execucao_label": (
             a.data_execucao if a.data_execucao else "Data de execução não informada"
         ),
+        "status": a.status,
+        "produto_nacional": a.produto_nacional,
+        "sem_consultor": bool(a.sem_consultor),
+        "shared": bool(a.shared),
+        "ultimo_consultor_id": a.ultimo_consultor_id,
+        "ultimo_consultor_nome": a.ultimo_consultor_nome,
         "prazo": prazo,
     }
 
@@ -50,17 +66,20 @@ def health() -> dict:
 
 
 @router.get("/status")
-def status() -> dict:
+def status(settings: Settings = Depends(get_settings)) -> dict:
     state = get_state()
     return {
         "loaded": bool(state.source_filename),
         "source_filename": state.source_filename,
+        "source_kind": state.source_kind,
+        "synced_at": state.synced_at,
         "stats": state.stats,
         "funcionarios": len(state.employees),
+        "sgt_configured": settings.has_sgt_token,
         "shared_memory": True,
         "note": (
             "Os dados ficam apenas em memória e são compartilhados por todos os visitantes. "
-            "Uma reinicialização da API exige nova importação."
+            "Uma reinicialização da API exige nova importação Excel ou sincronização SGT."
         ),
     }
 
@@ -109,6 +128,48 @@ async def import_excel(
         "ok": True,
         "message": "Importação concluída. Os dados anteriores foram substituídos.",
         "source_filename": state.source_filename,
+        "source_kind": state.source_kind,
+        "stats": state.stats,
+    }
+
+
+@router.post("/sync/sgt")
+def sync_sgt(settings: Settings = Depends(get_settings)) -> dict:
+    """Sincroniza atendimentos e consultores a partir da API de integração SGT."""
+    if not settings.has_sgt_token:
+        raise HTTPException(
+            status_code=503,
+            detail="Integração SGT não configurada (SGT_INTEGRATION_TOKEN ausente).",
+        )
+
+    if not _sync_lock.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe uma sincronização SGT em andamento. Aguarde a conclusão.",
+        )
+    try:
+        client = SgtClient(
+            settings.sgt_integration_token or "",
+            base_url=settings.sgt_api_base_url,
+            timeout=settings.sgt_http_timeout,
+            page_limit=settings.sgt_page_limit,
+        )
+        try:
+            state = sync_from_sgt(client)
+        except SgtAuthError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except SgtApiError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        set_state(state)
+    finally:
+        _sync_lock.release()
+
+    return {
+        "ok": True,
+        "message": "Sincronização SGT concluída. Os dados anteriores foram substituídos.",
+        "source_filename": state.source_filename,
+        "source_kind": state.source_kind,
+        "synced_at": state.synced_at,
         "stats": state.stats,
     }
 
@@ -129,10 +190,13 @@ def list_funcionarios(q: str | None = None) -> dict:
     return {
         "loaded": bool(state.source_filename),
         "source_filename": state.source_filename,
+        "source_kind": state.source_kind,
+        "synced_at": state.synced_at,
         "items": [
             {
                 "id": e.id,
                 "nome": e.nome,
+                "sem_consultor": e.id == UNASSIGNED_EMPLOYEE_ID,
                 # Empresas distintas já filtradas (produto + Aceito/Em execução).
                 "empresas_count": len(state.companies_by_employee.get(e.id, [])),
             }
@@ -150,7 +214,12 @@ def list_empresas(employee_id: str) -> dict:
     companies = state.companies_by_employee.get(employee_id, [])
     today = today_sao_paulo()
     return {
-        "funcionario": {"id": employee.id, "nome": employee.nome},
+        "funcionario": {
+            "id": employee.id,
+            "nome": employee.nome,
+            "sem_consultor": employee.id == UNASSIGNED_EMPLOYEE_ID,
+            "empresas_count": len(companies),
+        },
         "referencia": today.isoformat(),
         "timezone": "America/Sao_Paulo",
         "items": [_serialize_company(c, today=today) for c in companies],

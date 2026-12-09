@@ -19,9 +19,19 @@ class Settings(BaseSettings):
 
     max_upload_mb: int = 15
 
+    # Integração SGT (somente backend). Nunca expor no frontend.
+    sgt_integration_token: str | None = None
+    sgt_api_base_url: str = "https://api.sgt.isitics.com"
+    sgt_http_timeout: float = 45.0
+    sgt_page_limit: int = 100
+
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() in {"production", "prod"}
+
+    @property
+    def has_sgt_token(self) -> bool:
+        return bool(self.sgt_integration_token and str(self.sgt_integration_token).strip())
 
     @property
     def cors_origin_list(self) -> list[str]:

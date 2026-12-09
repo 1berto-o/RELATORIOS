@@ -19,3 +19,11 @@ services:
         value: "15"
       - key: FRONTEND_ORIGIN
         sync: false
+      - key: SGT_API_BASE_URL
+        value: https://api.sgt.isitics.com
+      - key: SGT_INTEGRATION_TOKEN
+        sync: false
+      - key: SGT_HTTP_TIMEOUT
+        value: "45"
+      - key: SGT_PAGE_LIMIT
+        value: "100"
