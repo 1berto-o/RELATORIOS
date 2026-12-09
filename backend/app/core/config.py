@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     sgt_api_base_url: str = "https://api.sgt.isitics.com"
     sgt_http_timeout: float = 45.0
     sgt_page_limit: int = 100
+    # Tempo máximo de uma sincronização (libera lock abandonado após este prazo).
+    sgt_sync_max_seconds: float = 720.0
 
     @property
     def is_production(self) -> bool:

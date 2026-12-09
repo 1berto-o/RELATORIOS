@@ -148,6 +148,13 @@ export type StatusResp = {
   sgt_configured?: boolean;
   shared_memory?: boolean;
   note?: string;
+  sync_running?: boolean;
+  sync_started_at?: string | null;
+  sync_updated_at?: string | null;
+  sync_progress?: string | null;
+  sync_elapsed_seconds?: number | null;
+  sync_last_error?: string | null;
+  sync_max_age_seconds?: number;
 };
 
 export const fetchStatus = () => api<StatusResp>("/status");
@@ -183,10 +190,43 @@ export async function syncSgt() {
   await ensureApiAwake();
   return api<{
     ok: boolean;
+    accepted?: boolean;
     message: string;
-    source_filename: string;
+    source_filename?: string;
     source_kind?: string;
     synced_at?: string | null;
-    stats: Record<string, number>;
+    stats?: Record<string, number>;
+    sync_running?: boolean;
+    sync_progress?: string | null;
   }>("/sync/sgt", { method: "POST" });
+}
+
+/** Aguarda conclusão da sincronização em background, com progresso opcional. */
+export async function waitForSgtSync(
+  onProgress?: (status: StatusResp) => void,
+  { timeoutMs = 15 * 60 * 1000, intervalMs = 2000 }: { timeoutMs?: number; intervalMs?: number } = {}
+): Promise<StatusResp> {
+  const started = Date.now();
+  let last: StatusResp | null = null;
+  while (Date.now() - started < timeoutMs) {
+    last = await fetchStatus();
+    onProgress?.(last);
+    if (!last.sync_running) {
+      if (last.sync_last_error) {
+        throw new Error(last.sync_last_error);
+      }
+      if (!last.loaded || last.source_kind !== "sgt") {
+        throw new Error(
+          last.sync_last_error || "A sincronização SGT terminou sem carregar dados."
+        );
+      }
+      return last;
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, intervalMs));
+  }
+  throw new Error(
+    last?.sync_progress
+      ? `Tempo esgotado aguardando a sincronização SGT. Último progresso: ${last.sync_progress}`
+      : "Tempo esgotado aguardando a sincronização SGT."
+  );
 }

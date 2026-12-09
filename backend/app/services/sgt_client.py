@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Callable
 
 import httpx
@@ -31,6 +32,7 @@ class SgtClient:
         timeout: float = DEFAULT_TIMEOUT,
         page_limit: int = DEFAULT_PAGE_LIMIT,
         transport: httpx.BaseTransport | None = None,
+        deadline_monotonic: float | None = None,
     ) -> None:
         if not token or not str(token).strip():
             raise SgtAuthError("SGT_INTEGRATION_TOKEN não configurado.")
@@ -39,6 +41,8 @@ class SgtClient:
         self.timeout = timeout
         self.page_limit = max(1, min(int(page_limit), 200))
         self._transport = transport
+        self._deadline_monotonic = deadline_monotonic
+        self._shared_client: httpx.Client | None = None
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -47,24 +51,57 @@ class SgtClient:
             "User-Agent": "gestor-bp-sgt-sync/1.0",
         }
 
-    def _client(self) -> httpx.Client:
+    def _check_deadline(self, path: str) -> None:
+        if self._deadline_monotonic is None:
+            return
+        if time.monotonic() >= self._deadline_monotonic:
+            raise SgtApiError(
+                f"Tempo máximo de sincronização excedido durante consulta a {path}."
+            )
+
+    def open(self) -> None:
+        """Abre um cliente HTTP reutilizável para a sessão de sync."""
+        if self._shared_client is not None:
+            return
         kwargs: dict[str, Any] = {
             "base_url": self.base_url,
             "headers": self._headers(),
-            "timeout": httpx.Timeout(self.timeout),
+            "timeout": httpx.Timeout(self.timeout, connect=min(15.0, self.timeout)),
         }
         if self._transport is not None:
             kwargs["transport"] = self._transport
-        return httpx.Client(**kwargs)
+        self._shared_client = httpx.Client(**kwargs)
+
+    def close(self) -> None:
+        if self._shared_client is not None:
+            self._shared_client.close()
+            self._shared_client = None
+
+    def __enter__(self) -> SgtClient:
+        self.open()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
 
     def get_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        with self._client() as client:
+        self._check_deadline(path)
+        owns_client = self._shared_client is None
+        client = self._shared_client
+        if client is None:
+            self.open()
+            client = self._shared_client
+        assert client is not None
+        try:
             try:
                 resp = client.get(path, params=params or {})
             except httpx.TimeoutException as exc:
                 raise SgtApiError(f"Timeout ao consultar {path}.") from exc
             except httpx.HTTPError as exc:
                 raise SgtApiError(f"Falha de conexão com a API SGT ({path}).") from exc
+        finally:
+            if owns_client:
+                self.close()
 
         if resp.status_code in {401, 403}:
             # Nunca incluir corpo/credenciais nos logs.
@@ -84,7 +121,7 @@ class SgtClient:
         path: str,
         *,
         extra_params: dict[str, Any] | None = None,
-        on_page: Callable[[int, int | None], None] | None = None,
+        on_page: Callable[[int, int | None, int], None] | None = None,
     ) -> list[dict[str, Any]]:
         """Percorre todas as páginas de um endpoint paginado (`data`/`meta`)."""
         items: list[dict[str, Any]] = []
@@ -93,6 +130,7 @@ class SgtClient:
         total_pages: int | None = None
 
         while True:
+            self._check_deadline(path)
             params: dict[str, Any] = {"page": page, "limit": self.page_limit}
             if extra_params:
                 params.update(extra_params)
@@ -124,7 +162,7 @@ class SgtClient:
                 total_pages = None
 
             if on_page:
-                on_page(page, total_pages)
+                on_page(page, total_pages, len(items))
 
             if not batch:
                 break

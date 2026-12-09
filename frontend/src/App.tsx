@@ -5,6 +5,7 @@ import {
   fetchStatus,
   importExcel,
   syncSgt,
+  waitForSgtSync,
   type AtendimentoPrazo,
   type EmpresaCard,
   type Funcionario,
@@ -259,11 +260,18 @@ export default function App() {
     setError(null);
     setMessage(null);
     try {
-      const result = await syncSgt();
-      setMessage(result.message);
+      const accepted = await syncSgt();
+      setMessage(accepted.message);
+      const finalStatus = await waitForSgtSync((st) => {
+        if (st.sync_progress) {
+          setMessage(`Sincronizando SGT… ${st.sync_progress}`);
+        }
+      });
+      setMessage("Sincronização SGT concluída. Os dados anteriores foram substituídos.");
       setLoaded(true);
-      setSourceKind(result.source_kind ?? "sgt");
-      setSyncedAt(result.synced_at ?? null);
+      setSourceKind(finalStatus.source_kind ?? "sgt");
+      setSyncedAt(finalStatus.synced_at ?? null);
+      setSgtConfigured(Boolean(finalStatus.sgt_configured));
       setScreen("funcionarios");
       setSelectedFunc(null);
       setEmpresas([]);
@@ -272,6 +280,7 @@ export default function App() {
       await refreshStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro na sincronização SGT.");
+      await refreshStatus();
     } finally {
       setSyncing(false);
     }

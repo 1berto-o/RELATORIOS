@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from datetime import date
 from threading import Lock
 
@@ -20,12 +22,14 @@ from app.services.simple_store import (
     get_state,
     set_state,
 )
+from app.services.sync_guard import sync_guard, sync_status_payload
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 _XLSX_MAGIC = b"PK"  # ZIP container used by .xlsx
 _import_lock = Lock()
-_sync_lock = Lock()
 
 
 def _serialize_attendance(a: AttendanceDetail, *, today: date | None = None) -> dict:
@@ -62,6 +66,39 @@ def _serialize_company(c: CompanyCard, *, today: date | None = None) -> dict:
     }
 
 
+def _run_sgt_sync_job(settings: Settings) -> None:
+    """Executa a sincronização em background, sempre liberando o lock no finally."""
+    error_msg: str | None = None
+    try:
+        sync_guard.heartbeat("Conectando à API SGT…")
+        deadline = time.monotonic() + float(settings.sgt_sync_max_seconds)
+        with SgtClient(
+            settings.sgt_integration_token or "",
+            base_url=settings.sgt_api_base_url,
+            timeout=settings.sgt_http_timeout,
+            page_limit=settings.sgt_page_limit,
+            deadline_monotonic=deadline,
+        ) as client:
+            state = sync_from_sgt(client, on_progress=sync_guard.heartbeat)
+        set_state(state)
+        logger.info(
+            "SGT sync finished ok funcionarios=%s atendimentos=%s",
+            state.stats.get("funcionarios"),
+            state.stats.get("atendimentos_em_execucao"),
+        )
+    except SgtAuthError as exc:
+        error_msg = str(exc)
+        logger.warning("SGT sync auth error")
+    except SgtApiError as exc:
+        error_msg = str(exc)
+        logger.warning("SGT sync API error: %s", error_msg)
+    except Exception as exc:  # noqa: BLE001 — captura para liberar lock
+        error_msg = f"Falha inesperada na sincronização SGT: {exc.__class__.__name__}"
+        logger.exception("SGT sync unexpected error")
+    finally:
+        sync_guard.release(error=error_msg)
+
+
 @router.get("/health")
 def health() -> dict:
     """Health check público, sem dados da planilha."""
@@ -71,7 +108,7 @@ def health() -> dict:
 @router.get("/status")
 def status(settings: Settings = Depends(get_settings)) -> dict:
     state = get_state()
-    return {
+    payload = {
         "loaded": bool(state.source_filename),
         "source_filename": state.source_filename,
         "source_kind": state.source_kind,
@@ -85,6 +122,8 @@ def status(settings: Settings = Depends(get_settings)) -> dict:
             "Uma reinicialização da API exige nova importação Excel ou sincronização SGT."
         ),
     }
+    payload.update(sync_status_payload())
+    return payload
 
 
 @router.post("/import")
@@ -138,42 +177,34 @@ async def import_excel(
 
 @router.post("/sync/sgt")
 def sync_sgt(settings: Settings = Depends(get_settings)) -> dict:
-    """Sincroniza atendimentos e consultores a partir da API de integração SGT."""
+    """Inicia sincronização SGT em background (evita timeout de proxy/HTTP)."""
     if not settings.has_sgt_token:
         raise HTTPException(
             status_code=503,
             detail="Integração SGT não configurada (SGT_INTEGRATION_TOKEN ausente).",
         )
 
-    if not _sync_lock.acquire(blocking=False):
-        raise HTTPException(
-            status_code=409,
-            detail="Já existe uma sincronização SGT em andamento. Aguarde a conclusão.",
-        )
-    try:
-        client = SgtClient(
-            settings.sgt_integration_token or "",
-            base_url=settings.sgt_api_base_url,
-            timeout=settings.sgt_http_timeout,
-            page_limit=settings.sgt_page_limit,
-        )
-        try:
-            state = sync_from_sgt(client)
-        except SgtAuthError as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
-        except SgtApiError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        set_state(state)
-    finally:
-        _sync_lock.release()
+    # Atualiza prazo de reclaim conforme configuração atual.
+    sync_guard._max_age_seconds = float(settings.sgt_sync_max_seconds)  # noqa: SLF001
 
+    if not sync_guard.try_acquire(progress="Fila de sincronização SGT iniciada…"):
+        snap = sync_guard.snapshot()
+        detail = "Já existe uma sincronização SGT em andamento. Aguarde a conclusão."
+        if snap.progress:
+            detail = f"{detail} Progresso: {snap.progress}"
+        if snap.elapsed_seconds is not None:
+            detail = f"{detail} (há {int(snap.elapsed_seconds)}s)."
+        raise HTTPException(status_code=409, detail=detail)
+
+    sync_guard.run_in_background(lambda: _run_sgt_sync_job(settings))
     return {
         "ok": True,
-        "message": "Sincronização SGT concluída. Os dados anteriores foram substituídos.",
-        "source_filename": state.source_filename,
-        "source_kind": state.source_kind,
-        "synced_at": state.synced_at,
-        "stats": state.stats,
+        "accepted": True,
+        "message": (
+            "Sincronização SGT iniciada em segundo plano. "
+            "Acompanhe o progresso; os dados serão atualizados ao concluir."
+        ),
+        **sync_status_payload(),
     }
 
 
@@ -205,6 +236,7 @@ def list_funcionarios(q: str | None = None) -> dict:
             }
             for e in items
         ],
+        **sync_status_payload(),
     }
 
 

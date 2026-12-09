@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -263,7 +265,9 @@ def test_sync_endpoint_with_mock(monkeypatch, client: TestClient):
     monkeypatch.setenv("SGT_INTEGRATION_TOKEN", "test-token-value")
     get_settings.cache_clear()
 
-    def fake_sync(sgt_client):
+    def fake_sync(sgt_client, on_progress=None):
+        if on_progress:
+            on_progress("mock")
         return build_app_state_from_sgt(
             atendimentos=[_atd(1)],
             producao=[
@@ -278,12 +282,27 @@ def test_sync_endpoint_with_mock(monkeypatch, client: TestClient):
 
     monkeypatch.setattr("app.api.simple_routes.sync_from_sgt", fake_sync)
     clear_state()
+    from app.services.sync_guard import sync_guard
+
+    sync_guard.release()
     resp = client.post("/api/sync/sgt")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["ok"] is True
-    assert body["source_kind"] == "sgt"
-    assert body["stats"]["atendimentos_em_execucao"] == 1
+    assert body.get("accepted") is True
+
+    # Aguarda job em background.
+    for _ in range(50):
+        st = client.get("/api/status").json()
+        if not st.get("sync_running"):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("sync background não concluiu a tempo")
+
+    assert st["loaded"] is True
+    assert st["source_kind"] == "sgt"
+    assert st["stats"]["atendimentos_em_execucao"] == 1
 
     funcs = client.get("/api/funcionarios").json()["items"]
     assert {f["nome"] for f in funcs} == {"Bruno Costa"}
@@ -297,9 +316,26 @@ def test_sync_endpoint_with_mock(monkeypatch, client: TestClient):
     assert {p["nome"] for p in atd["participantes"]} == {"Ana Silva"}
 
 
+def test_sync_guard_reclaims_stale_lock():
+    from app.services.sync_guard import SyncGuard
+    from datetime import datetime, timedelta, timezone
+
+    guard = SyncGuard(max_age_seconds=10.0)
+    assert guard.try_acquire(progress="first") is True
+    assert guard.try_acquire(progress="second") is False
+    # Simula execução antiga (força started_at no passado).
+    guard._started_at = datetime.now(timezone.utc) - timedelta(seconds=10)  # noqa: SLF001
+    assert guard.snapshot().running is True
+    assert guard.try_acquire(progress="reclaimed") is True
+    assert guard.snapshot().progress == "reclaimed"
+    guard.release()
+    assert guard.snapshot().running is False
+
+
 def test_status_exposes_sgt_flags(client: TestClient, monkeypatch):
     monkeypatch.setenv("SGT_INTEGRATION_TOKEN", "x")
     get_settings.cache_clear()
     st = client.get("/api/status").json()
     assert st["sgt_configured"] is True
     assert "shared_memory" in st
+    assert "sync_running" in st

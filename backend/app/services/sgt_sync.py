@@ -7,7 +7,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
 from app.services.simple_excel import AUTHORIZED_PRODUCTS_NORM, _norm_product
@@ -392,19 +392,78 @@ def build_app_state_from_sgt(
     )
 
 
-def sync_from_sgt(client: SgtClient) -> AppState:
-    """Coleta páginas da API e monta o AppState filtrado."""
-    logger.info("SGT sync: fetching atendimentos")
-    atendimentos = client.iter_pages("/integracao-atendimento/v1")
-    logger.info("SGT sync: fetching producao-apropriada")
-    producao = client.iter_pages("/integracao-producao-apropriada")
-    logger.info("SGT sync: fetching colaboradores")
-    colaboradores = client.iter_pages("/integracao-colaborador")
-    return build_app_state_from_sgt(
+def sync_from_sgt(
+    client: SgtClient,
+    *,
+    on_progress: Callable[[str], None] | None = None,
+) -> AppState:
+    """Coleta páginas da API e monta o AppState filtrado.
+
+    Otimizações:
+    - Cliente HTTP reutilizado (aberto pelo caller via context manager).
+    - Atendimentos e produção em paralelo.
+    - Colaboradores resolvidos preferencialmente via `idcolaborador2` embutido
+      (evita paginar a base inteira de colaboradores).
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def _progress(msg: str) -> None:
+        logger.info("SGT sync: %s", msg)
+        if on_progress:
+            on_progress(msg)
+
+    def _fetch_atendimentos() -> list[dict[str, Any]]:
+        return client.iter_pages(
+            "/integracao-atendimento/v1",
+            on_page=lambda page, total, n: _progress(
+                f"Atendimentos: página {page}"
+                + (f"/{total}" if total else "")
+                + f" ({n} registros)"
+            ),
+        )
+
+    def _fetch_producao() -> list[dict[str, Any]]:
+        return client.iter_pages(
+            "/integracao-producao-apropriada",
+            on_page=lambda page, total, n: _progress(
+                f"Produção apropriada: página {page}"
+                + (f"/{total}" if total else "")
+                + f" ({n} registros)"
+            ),
+        )
+
+    _progress("Coletando atendimentos e produção apropriada em paralelo")
+    atendimentos: list[dict[str, Any]] = []
+    producao: list[dict[str, Any]] = []
+    # Dois clientes derivados compartilhariam o mesmo token/deadline; usamos o
+    # mesmo client sequencialmente em threads com um lock interno do httpx Client
+    # (thread-safe para requests).
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = {
+            pool.submit(_fetch_atendimentos): "atendimentos",
+            pool.submit(_fetch_producao): "producao",
+        }
+        for fut in as_completed(futures):
+            label = futures[fut]
+            data = fut.result()
+            if label == "atendimentos":
+                atendimentos = data
+            else:
+                producao = data
+
+    _progress(
+        f"Coleta concluída: {len(atendimentos)} atendimentos, "
+        f"{len(producao)} lançamentos de produção"
+    )
+    _progress("Montando relacionamento consultor ↔ atendimento ↔ empresa")
+    # Nomes vêm de idcolaborador2 embutido; lista vazia força o fallback em build.
+    state = build_app_state_from_sgt(
         atendimentos=atendimentos,
         producao=producao,
-        colaboradores=colaboradores,
+        colaboradores=[],
     )
+    _progress("Sincronização concluída")
+    return state
 
 
 __all__ = [
