@@ -132,6 +132,8 @@ export type AtendimentoPrazo = {
 export type EmpresaCard = {
   company_key: string;
   nome: string;
+  cnpj?: string | null;
+  cliente_id?: string | null;
   porte: string;
   shared: boolean;
   atendimentos_count: number;

@@ -35,6 +35,12 @@ function formatSyncedAt(value: string | null | undefined): string | null {
   return d.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
 }
 
+function formatCnpj(value: string): string {
+  const digits = value.replace(/\D/g, "");
+  if (digits.length !== 14) return value;
+  return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`;
+}
+
 function statusClass(status: string): string {
   if (status === "ok") return "badge-ok";
   if (status === "warn") return "badge-warn";
@@ -469,6 +475,12 @@ export default function App() {
                         <span className="badge badge-shared">Com participantes adicionais</span>
                       ) : null}
                     </header>
+                    {e.cnpj ? (
+                      <p className="company-cnpj">CNPJ {formatCnpj(e.cnpj)}</p>
+                    ) : null}
+                    {e.porte && e.porte !== "Não informado" ? (
+                      <p className="company-porte">Porte: {e.porte}</p>
+                    ) : null}
                     {e.atendimentos.map((a, idx) => (
                       <AttendanceBlock
                         key={a.atendimento_id}

@@ -13,7 +13,9 @@ from app.services.sgt_client import SgtAuthError, SgtClient
 from app.services.sgt_sync import (
     build_app_state_from_sgt,
     build_attendance_consultant_index,
+    enrich_attendances_with_clients,
     is_eligible_attendance,
+    sync_from_sgt,
 )
 from app.services.simple_store import UNASSIGNED_EMPLOYEE_ID, clear_state
 
@@ -189,6 +191,9 @@ def test_company_association_and_porte():
     assert companies[0].nome == "Empresa Alpha"
     assert companies[0].porte == "Pequeno Porte"
     assert companies[0].company_key == "12345678000190"
+    assert companies[0].cnpj == "12345678000190"
+    assert companies[0].cliente_id == "1"
+    assert state.stats["atendimentos_sem_empresa_resolvida"] == 0
 
 
 def test_optional_fields_missing():
@@ -208,6 +213,348 @@ def test_optional_fields_missing():
     card = state.companies_by_employee[state.employees[0].id][0]
     assert card.nome == "Empresa não informada"
     assert card.atendimentos[0].data_execucao is None
+    assert state.stats["atendimentos_sem_empresa_resolvida"] == 1
+
+
+def test_nested_cliente_object_and_numeric_id():
+    atd = _atd(21, cnpj="11222333000181", razao="Beta Indústria", porte="Micro Empresa")
+    atd["cliente"]["id"] = 98765
+    state = build_app_state_from_sgt(
+        atendimentos=[atd],
+        producao=[_prod(21, 1, "Ana", "2026-01-01T10:00:00.000Z")],
+        colaboradores=[{"id": 1, "nome": "Ana"}],
+    )
+    card = state.companies_by_employee[state.employees[0].id][0]
+    assert card.nome == "Beta Indústria"
+    assert card.cnpj == "11222333000181"
+    assert card.cliente_id == "98765"
+
+
+def test_textual_cliente_id_becomes_company_key_when_no_cnpj():
+    atd = _atd(22, cnpj="", razao="Gamma Serviços", porte="Demais")
+    atd["cliente"]["id"] = "cli-22"
+    atd["cliente"]["cpfcnpj"] = None
+    state = build_app_state_from_sgt(
+        atendimentos=[atd],
+        producao=[_prod(22, 1, "Ana", "2026-01-01T10:00:00.000Z")],
+        colaboradores=[{"id": 1, "nome": "Ana"}],
+    )
+    card = state.companies_by_employee[state.employees[0].id][0]
+    assert card.nome == "Gamma Serviços"
+    assert card.company_key == "cliente:cli-22"
+    assert card.cliente_id == "cli-22"
+
+
+def test_same_company_multiple_attendances_no_duplicate():
+    state = build_app_state_from_sgt(
+        atendimentos=[
+            _atd(31, cnpj="12345678000190", razao="Empresa Alpha"),
+            _atd(32, cnpj="12345678000190", razao="Empresa Alpha"),
+        ],
+        producao=[
+            _prod(31, 1, "Ana", "2026-01-01T10:00:00.000Z"),
+            _prod(32, 1, "Ana", "2026-01-02T10:00:00.000Z"),
+        ],
+        colaboradores=[{"id": 1, "nome": "Ana"}],
+    )
+    companies = state.companies_by_employee[state.employees[0].id]
+    assert len(companies) == 1
+    assert {a.atendimento_id for a in companies[0].atendimentos} == {"31", "32"}
+    assert state.stats["empresas_distintas"] == 1
+
+
+def test_same_consultant_multiple_companies():
+    state = build_app_state_from_sgt(
+        atendimentos=[
+            _atd(41, cnpj="11111111000111", razao="Empresa Um"),
+            _atd(42, cnpj="22222222000122", razao="Empresa Dois"),
+        ],
+        producao=[
+            _prod(41, 1, "Ana", "2026-01-01T10:00:00.000Z"),
+            _prod(42, 1, "Ana", "2026-01-02T10:00:00.000Z"),
+        ],
+        colaboradores=[{"id": 1, "nome": "Ana"}],
+    )
+    companies = state.companies_by_employee[state.employees[0].id]
+    assert {c.nome for c in companies} == {"Empresa Um", "Empresa Dois"}
+    assert state.stats["empresas_distintas"] == 2
+
+
+def _cliente_payload(
+    cid: int | str,
+    *,
+    cnpj: str = "12345678000190",
+    razao: str = "Empresa Alpha",
+    porte: str = "Micro Empresa",
+) -> dict:
+    return {
+        "id": cid,
+        "cpfcnpj": cnpj,
+        "razaosocial": razao,
+        "nome": razao,
+        "portecliente": {"id": 1, "descricao": porte},
+    }
+
+
+def test_enrich_from_v2_stakeholder_nested_cliente():
+    atd = _atd(50)
+    atd["cliente"] = None
+    atd["proposta"] = {"id": 1, "descricao": "sem-cnpj.pdf"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/integracao-atendimento/v2"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": 50,
+                            "atendimentoStakeholders": [
+                                {
+                                    "is_stakeholder_principal": True,
+                                    "idAtendimentoStakeholdersClassificacao": {
+                                        "descricao": "Empresa Atendida"
+                                    },
+                                    "idCliente": _cliente_payload(
+                                        777, cnpj="99888777000166", razao="Empresa V2"
+                                    ),
+                                },
+                                {
+                                    "is_stakeholder_principal": False,
+                                    "idAtendimentoStakeholdersClassificacao": {
+                                        "descricao": "Cliente"
+                                    },
+                                    "idCliente": _cliente_payload(
+                                        1, cnpj="00000000000191", razao="Outro"
+                                    ),
+                                },
+                            ],
+                        }
+                    ],
+                    "meta": {"totalPages": 1, "totalItems": 1},
+                },
+            )
+        raise AssertionError(f"unexpected path {path}")
+
+    client = SgtClient("token", transport=httpx.MockTransport(handler))
+    stats = enrich_attendances_with_clients(client, [atd])
+    assert stats["clientes_enriquecidos"] == 1
+    assert atd["cliente"]["razaosocial"] == "Empresa V2"
+    assert atd["cliente"]["cpfcnpj"] == "99888777000166"
+
+    state = build_app_state_from_sgt(
+        atendimentos=[atd],
+        producao=[_prod(50, 1, "Ana", "2026-01-01T10:00:00.000Z")],
+        colaboradores=[{"id": 1, "nome": "Ana"}],
+    )
+    card = state.companies_by_employee[state.employees[0].id][0]
+    assert card.nome == "Empresa V2"
+    assert card.cnpj == "99888777000166"
+    assert card.porte == "Micro Empresa"
+
+
+def test_enrich_from_proposta_cnpj_and_client_api():
+    atd = _atd(51)
+    atd["cliente"] = None
+    atd["proposta"] = {"id": 9, "descricao": "12345678000190_CNPJ.pdf"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/integracao-atendimento/v2"):
+            return httpx.Response(
+                200,
+                json={"data": [{"id": 51, "atendimentoStakeholders": []}], "meta": {}},
+            )
+        if path.endswith("/integracao-cliente"):
+            assert request.url.params.get("filter.cpfcnpj") == "$eq:12345678000190"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [_cliente_payload(55, porte="Pequeno Porte")],
+                    "meta": {"totalItems": 1, "totalPages": 1},
+                },
+            )
+        raise AssertionError(path)
+
+    client = SgtClient("token", transport=httpx.MockTransport(handler))
+    stats = enrich_attendances_with_clients(client, [atd])
+    assert stats["clientes_enriquecidos"] == 1
+    assert atd["cliente"]["id"] == 55
+    assert atd["cliente"]["portecliente"]["descricao"] == "Pequeno Porte"
+
+
+def test_enrich_from_numeric_and_textual_client_id_filters():
+    atd_num = _atd(60)
+    atd_num["cliente"] = None
+    atd_num["idcliente"] = 101
+    atd_txt = _atd(61)
+    atd_txt["cliente"] = None
+    atd_txt["id_cliente"] = "202"
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/integracao-atendimento/v2"):
+            return httpx.Response(200, json={"data": [], "meta": {}})
+        if path.endswith("/integracao-cliente"):
+            filt = request.url.params.get("filter.id")
+            seen.append(filt or "")
+            cid = filt.split(":")[-1]
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        _cliente_payload(
+                            cid,
+                            cnpj=f"{str(cid).zfill(8)}000191"[:14],
+                            razao=f"Empresa {cid}",
+                        )
+                    ],
+                    "meta": {"totalItems": 1},
+                },
+            )
+        raise AssertionError(path)
+
+    client = SgtClient("token", transport=httpx.MockTransport(handler))
+    stats = enrich_attendances_with_clients(client, [atd_num, atd_txt])
+    assert stats["clientes_enriquecidos"] == 2
+    assert "$eq:101" in seen and "$eq:202" in seen
+    assert atd_num["cliente"]["razaosocial"] == "Empresa 101"
+    assert atd_txt["cliente"]["razaosocial"] == "Empresa 202"
+
+
+def test_enrich_client_not_found_keeps_unresolved():
+    atd = _atd(70)
+    atd["cliente"] = None
+    atd["proposta"] = {"descricao": "arquivo.pdf"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/integracao-atendimento/v2"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": 70,
+                            "atendimentoStakeholders": [
+                                {
+                                    "idCliente": {"id": 999},
+                                    "idAtendimentoStakeholdersClassificacao": {
+                                        "descricao": "Empresa Atendida"
+                                    },
+                                    "is_stakeholder_principal": True,
+                                }
+                            ],
+                        }
+                    ],
+                    "meta": {},
+                },
+            )
+        if request.url.path.endswith("/integracao-cliente"):
+            return httpx.Response(200, json={"data": [], "meta": {"totalItems": 0}})
+        raise AssertionError(request.url.path)
+
+    client = SgtClient("token", transport=httpx.MockTransport(handler))
+    stats = enrich_attendances_with_clients(client, [atd])
+    assert stats["clientes_enriquecidos"] == 0
+    assert stats["clientes_pendentes"] == 1
+    assert atd.get("cliente") in (None, {})
+
+
+def test_sync_from_sgt_enriches_and_keeps_background_contract(monkeypatch):
+    pages = {
+        "/integracao-atendimento/v1": {
+            "data": [
+                {
+                    **_atd(80),
+                    "cliente": None,
+                    "proposta": {"id": 1, "descricao": "12345678000190_CNPJ.pdf"},
+                }
+            ],
+            "meta": {"totalPages": 1, "totalItems": 1},
+        },
+        "/integracao-producao-apropriada": {
+            "data": [_prod(80, 1, "Ana Silva", "2026-01-01T10:00:00.000Z")],
+            "meta": {"totalPages": 1, "totalItems": 1},
+        },
+        "/integracao-atendimento/v2": {
+            "data": [{"id": 80, "atendimentoStakeholders": []}],
+            "meta": {"totalPages": 1},
+        },
+        "/integracao-cliente": {
+            "data": [_cliente_payload(55, razao="Empresa Sync", porte="Micro Empresa")],
+            "meta": {"totalItems": 1, "totalPages": 1},
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        for suffix, payload in pages.items():
+            if request.url.path.endswith(suffix):
+                return httpx.Response(200, json=payload)
+        raise AssertionError(request.url.path)
+
+    client = SgtClient("token", transport=httpx.MockTransport(handler))
+    progress: list[str] = []
+    state = sync_from_sgt(client, on_progress=progress.append)
+    assert state.stats["atendimentos_em_execucao"] == 1
+    assert state.stats["empresas_distintas"] == 1
+    assert state.stats["clientes_enriquecidos"] == 1
+    assert state.stats["atendimentos_sem_empresa_resolvida"] == 0
+    card = state.companies_by_employee[state.employees[0].id][0]
+    assert card.nome == "Empresa Sync"
+    assert card.cnpj == "12345678000190"
+    assert any("Resolvendo empresas" in msg for msg in progress)
+    assert progress[-1] == "Sincronização concluída"
+
+
+def test_company_serialization_exposes_cnpj(client: TestClient):
+    from app.services.simple_store import (
+        AppState,
+        AttendanceDetail,
+        CompanyCard,
+        EmployeeCard,
+        set_state,
+    )
+
+    clear_state()
+    set_state(
+        AppState(
+            source_filename="SGT API",
+            source_kind="sgt",
+            synced_at="2026-01-01T00:00:00+00:00",
+            employees=[EmployeeCard(id="ana", nome="Ana")],
+            companies_by_employee={
+                "ana": [
+                    CompanyCard(
+                        company_key="12345678000190",
+                        nome="Empresa Alpha",
+                        porte="Micro Empresa",
+                        shared=False,
+                        cnpj="12345678000190",
+                        cliente_id="55",
+                        atendimentos=[
+                            AttendanceDetail(
+                                atendimento_id="1",
+                                porte="Micro Empresa",
+                                data_execucao="2026-01-10",
+                                status="Aceito/Em execução",
+                                produto_nacional="NOVO B+P MANUFATURA ENXUTA",
+                            )
+                        ],
+                    )
+                ]
+            },
+            company_index={},
+            stats={},
+        )
+    )
+    emp = client.get("/api/funcionarios/ana/empresas").json()["items"][0]
+    assert emp["nome"] == "Empresa Alpha"
+    assert emp["cnpj"] == "12345678000190"
+    assert emp["cliente_id"] == "55"
+    assert emp["porte"] == "Micro Empresa"
 
 
 def test_pagination_client(monkeypatch):

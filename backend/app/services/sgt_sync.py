@@ -122,9 +122,82 @@ def is_eligible_attendance(atd: dict[str, Any]) -> bool:
     return bool(norm) and norm in AUTHORIZED_PRODUCTS_NORM
 
 
-def _company_from_attendance(atd: dict[str, Any]) -> tuple[str, str, str | None]:
+def _cliente_tem_identidade(cliente: Any) -> bool:
+    if not isinstance(cliente, dict):
+        return False
+    return bool(
+        _digits(cliente.get("cpfcnpj"))
+        or _text(cliente.get("razaosocial"))
+        or _text(cliente.get("nome"))
+    )
+
+
+def _cliente_id(cliente: dict[str, Any] | None) -> str | None:
+    if not isinstance(cliente, dict) or cliente.get("id") is None:
+        return None
+    return str(cliente.get("id"))
+
+
+def _cnpj_from_proposta(atd: dict[str, Any]) -> str | None:
+    """Extrai CNPJ de 14 dígitos embutido em proposta.descricao (ex.: arquivo PDF)."""
+    prop = atd.get("proposta")
+    if not isinstance(prop, dict):
+        return None
+    digits = re.sub(r"\D", "", str(prop.get("descricao") or ""))
+    match = re.search(r"\d{14}", digits)
+    return match.group(0) if match else None
+
+
+def _pick_cliente_from_stakeholders(stakes: Any) -> dict[str, Any] | None:
+    """Escolhe o cliente da empresa atendida entre stakeholders do atendimento v2."""
+    if not isinstance(stakes, list):
+        return None
+    ranked: list[tuple[int, dict[str, Any]]] = []
+    for stake in stakes:
+        if not isinstance(stake, dict):
+            continue
+        raw = stake.get("idCliente")
+        if raw is None:
+            raw = stake.get("idcliente")
+        cliente: dict[str, Any] | None
+        if isinstance(raw, dict):
+            cliente = raw
+        elif raw is not None:
+            cliente = {"id": raw}
+        else:
+            nested = stake.get("cliente")
+            cliente = nested if isinstance(nested, dict) else None
+        if not cliente:
+            continue
+
+        classif_obj = stake.get("idAtendimentoStakeholdersClassificacao")
+        classif = ""
+        if isinstance(classif_obj, dict):
+            classif = (_text(classif_obj.get("descricao")) or "").casefold()
+
+        score = 0
+        if stake.get("is_stakeholder_principal"):
+            score += 100
+        if "empresa atendida" in classif:
+            score += 50
+        elif classif == "cliente":
+            score += 10
+        if _cliente_tem_identidade(cliente):
+            score += 5
+        ranked.append((score, cliente))
+
+    if not ranked:
+        return None
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return ranked[0][1]
+
+
+def _company_from_attendance(
+    atd: dict[str, Any],
+) -> tuple[str, str, str | None, str | None, str | None]:
     cliente = atd.get("cliente") if isinstance(atd.get("cliente"), dict) else {}
     doc = _digits(cliente.get("cpfcnpj"))
+    cliente_id = _cliente_id(cliente)
     nome = (
         _text(cliente.get("razaosocial"))
         or _text(cliente.get("nome"))
@@ -142,8 +215,13 @@ def _company_from_attendance(atd: dict[str, Any]) -> tuple[str, str, str | None]
                 porte = _text(obj.get("descricao"))
                 if porte:
                     break
-    company_key = doc or f"nome:{_norm_name(nome)}"
-    return company_key, nome, porte
+    if doc:
+        company_key = doc
+    elif cliente_id:
+        company_key = f"cliente:{cliente_id}"
+    else:
+        company_key = f"nome:{_norm_name(nome)}"
+    return company_key, nome, porte, doc, cliente_id
 
 
 @dataclass
@@ -237,6 +315,7 @@ def build_app_state_from_sgt(
 
     employees: dict[str, dict[str, Any]] = {}
     unassigned_count = 0
+    unresolved_company_count = 0
 
     def ensure_employee(eid: str, nome: str) -> dict[str, Any]:
         return employees.setdefault(eid, {"id": eid, "nome": nome, "companies": {}})
@@ -249,7 +328,9 @@ def build_app_state_from_sgt(
         atd_id = str(atd_id_int)
         status = _status_descricao(atd) or STATUS_EM_EXECUCAO
         produto, _ = _produto_nacional(atd)
-        company_key, company_name, porte = _company_from_attendance(atd)
+        company_key, company_name, porte, cnpj, cliente_id = _company_from_attendance(atd)
+        if company_name == "Empresa não informada":
+            unresolved_company_count += 1
         detail = AttendanceDetail(
             atendimento_id=atd_id,
             porte=porte,
@@ -274,6 +355,37 @@ def build_app_state_from_sgt(
                     )
                 )
 
+        def upsert_company(
+            companies: dict[str, CompanyCard],
+            *,
+            shared: bool,
+        ) -> CompanyCard:
+            if company_key not in companies:
+                companies[company_key] = CompanyCard(
+                    company_key=company_key,
+                    nome=company_name,
+                    porte=porte,
+                    shared=shared,
+                    atendimentos=[],
+                    cnpj=cnpj,
+                    cliente_id=cliente_id,
+                )
+            else:
+                card = companies[company_key]
+                if not card.porte and porte:
+                    card.porte = porte
+                if not card.cnpj and cnpj:
+                    card.cnpj = cnpj
+                if not card.cliente_id and cliente_id:
+                    card.cliente_id = cliente_id
+                if company_name != "Empresa não informada" and (
+                    not card.nome or card.nome == "Empresa não informada"
+                ):
+                    card.nome = company_name
+                if shared:
+                    card.shared = True
+            return companies[company_key]
+
         # Responsável estimado = colaborador do lançamento mais recente com data confiável.
         # Sem data confiável: não inventar; atendimento vai para categoria sem consultor.
         owner_id: int | None = links.last_colaborador_id if links else None
@@ -284,21 +396,10 @@ def build_app_state_from_sgt(
             detail.shared = len(participantes) > 1
             bucket = ensure_employee(UNASSIGNED_EMPLOYEE_ID, UNASSIGNED_EMPLOYEE_NAME)
             companies: dict[str, CompanyCard] = bucket["companies"]
-            if company_key not in companies:
-                companies[company_key] = CompanyCard(
-                    company_key=company_key,
-                    nome=company_name,
-                    porte=porte,
-                    shared=False,
-                    atendimentos=[],
-                )
-            else:
-                card = companies[company_key]
-                if not card.porte and porte:
-                    card.porte = porte
-            existing = {a.atendimento_id for a in companies[company_key].atendimentos}
+            card = upsert_company(companies, shared=False)
+            existing = {a.atendimento_id for a in card.atendimentos}
             if detail.atendimento_id not in existing:
-                companies[company_key].atendimentos.append(detail)
+                card.atendimentos.append(detail)
             continue
 
         owner_nome = colab_by_id.get(owner_id, f"Colaborador {owner_id}")
@@ -314,23 +415,10 @@ def build_app_state_from_sgt(
         eid = _norm_name(owner_nome) or f"colab:{owner_id}"
         bucket = ensure_employee(eid, owner_nome)
         companies = bucket["companies"]
-        if company_key not in companies:
-            companies[company_key] = CompanyCard(
-                company_key=company_key,
-                nome=company_name,
-                porte=porte,
-                shared=has_others,
-                atendimentos=[],
-            )
-        else:
-            card = companies[company_key]
-            if not card.porte and porte:
-                card.porte = porte
-            if has_others:
-                card.shared = True
-        existing = {a.atendimento_id for a in companies[company_key].atendimentos}
+        card = upsert_company(companies, shared=has_others)
+        existing = {a.atendimento_id for a in card.atendimentos}
         if detail.atendimento_id not in existing:
-            companies[company_key].atendimentos.append(
+            card.atendimentos.append(
                 AttendanceDetail(
                     atendimento_id=detail.atendimento_id,
                     porte=detail.porte,
@@ -386,10 +474,175 @@ def build_app_state_from_sgt(
             "atendimentos_em_execucao": len(eligible),
             "atendimentos_sem_consultor": unassigned_count,
             "empresas_distintas": len({key for (_, key) in company_index}),
+            "atendimentos_sem_empresa_resolvida": unresolved_company_count,
             "producao_lancamentos": len(producao),
             "atendimentos_brutos": len(atendimentos),
         },
     )
+
+
+def _fetch_cliente_by_id(client: SgtClient, cliente_id: Any) -> dict[str, Any] | None:
+    try:
+        cid = int(cliente_id)
+    except (TypeError, ValueError):
+        cid = cliente_id
+    payload = client.get_json(
+        "/integracao-cliente",
+        {"page": 1, "limit": 5, "filter.id": f"$eq:{cid}"},
+    )
+    if not isinstance(payload, dict):
+        return None
+    items = payload.get("data") or []
+    if not isinstance(items, list) or not items:
+        return None
+    row = items[0]
+    return row if isinstance(row, dict) else None
+
+
+def _fetch_cliente_by_cnpj(client: SgtClient, cnpj: str) -> dict[str, Any] | None:
+    payload = client.get_json(
+        "/integracao-cliente",
+        {"page": 1, "limit": 5, "filter.cpfcnpj": f"$eq:{cnpj}"},
+    )
+    if not isinstance(payload, dict):
+        return None
+    items = payload.get("data") or []
+    if not isinstance(items, list) or not items:
+        return None
+    row = items[0]
+    return row if isinstance(row, dict) else None
+
+
+def enrich_attendances_with_clients(
+    client: SgtClient,
+    atendimentos: list[dict[str, Any]],
+    *,
+    on_progress: Callable[[str], None] | None = None,
+) -> dict[str, int]:
+    """Associa cliente/empresa aos atendimentos elegíveis com `cliente` ausente.
+
+    Estratégia (eficiente, sem paginar a base inteira de clientes):
+    1. Mantém `cliente` embutido quando já traz identidade.
+    2. Busca atendimento v2 e usa stakeholder "Empresa Atendida"/principal
+       (`idCliente` pode vir como objeto completo ou só id).
+    3. Fallback: CNPJ extraído de `proposta.descricao` → `/integracao-cliente`.
+    4. Fallback: `filter.id` em `/integracao-cliente` quando só há id.
+    """
+    pending = [
+        atd
+        for atd in atendimentos
+        if isinstance(atd, dict)
+        and is_eligible_attendance(atd)
+        and not _cliente_tem_identidade(atd.get("cliente"))
+    ]
+    if not pending:
+        return {
+            "clientes_enriquecidos": 0,
+            "clientes_pendentes": 0,
+            "clientes_ja_embutidos": sum(
+                1
+                for atd in atendimentos
+                if isinstance(atd, dict)
+                and is_eligible_attendance(atd)
+                and _cliente_tem_identidade(atd.get("cliente"))
+            ),
+        }
+
+    cache_by_id: dict[str, dict[str, Any] | None] = {}
+    cache_by_cnpj: dict[str, dict[str, Any] | None] = {}
+    enriched = 0
+
+    def resolve_by_id(raw_id: Any) -> dict[str, Any] | None:
+        key = str(raw_id)
+        if key not in cache_by_id:
+            try:
+                cache_by_id[key] = _fetch_cliente_by_id(client, raw_id)
+            except SgtApiError:
+                cache_by_id[key] = None
+        return cache_by_id[key]
+
+    def resolve_by_cnpj(cnpj: str) -> dict[str, Any] | None:
+        if cnpj not in cache_by_cnpj:
+            try:
+                cache_by_cnpj[cnpj] = _fetch_cliente_by_cnpj(client, cnpj)
+            except SgtApiError:
+                cache_by_cnpj[cnpj] = None
+        return cache_by_cnpj[cnpj]
+
+    total = len(pending)
+    for idx, atd in enumerate(pending, start=1):
+        if on_progress and (idx == 1 or idx == total or idx % 10 == 0):
+            on_progress(f"Resolvendo empresas: {idx}/{total}")
+
+        chosen: dict[str, Any] | None = None
+
+        # 1) Referências diretas no próprio atendimento v1.
+        for key in ("idcliente", "id_cliente", "idCliente"):
+            if atd.get(key) is not None:
+                raw = atd.get(key)
+                if isinstance(raw, dict) and _cliente_tem_identidade(raw):
+                    chosen = raw
+                else:
+                    cid = raw.get("id") if isinstance(raw, dict) else raw
+                    if cid is not None:
+                        chosen = resolve_by_id(cid)
+                if _cliente_tem_identidade(chosen):
+                    break
+
+        # 2) Stakeholders do atendimento v2 (fonte oficial quando v1 omite cliente).
+        if not _cliente_tem_identidade(chosen):
+            try:
+                payload = client.get_json(
+                    "/integracao-atendimento/v2",
+                    {"page": 1, "limit": 1, "filter.id": f"$eq:{atd.get('id')}"},
+                )
+            except SgtApiError:
+                payload = None
+            row = None
+            if isinstance(payload, dict):
+                data = payload.get("data") or []
+                if isinstance(data, list) and data:
+                    row = data[0]
+            if isinstance(row, dict):
+                picked = _pick_cliente_from_stakeholders(
+                    row.get("atendimentoStakeholders")
+                )
+                if _cliente_tem_identidade(picked):
+                    chosen = picked
+                elif isinstance(picked, dict) and picked.get("id") is not None:
+                    chosen = resolve_by_id(picked.get("id"))
+
+        # 3) CNPJ embutido na descrição da proposta.
+        if not _cliente_tem_identidade(chosen):
+            cnpj = _cnpj_from_proposta(atd)
+            if cnpj:
+                chosen = resolve_by_cnpj(cnpj)
+
+        if _cliente_tem_identidade(chosen):
+            assert isinstance(chosen, dict)
+            atd["cliente"] = chosen
+            enriched += 1
+
+    still_pending = sum(
+        1
+        for atd in atendimentos
+        if isinstance(atd, dict)
+        and is_eligible_attendance(atd)
+        and not _cliente_tem_identidade(atd.get("cliente"))
+    )
+    already = sum(
+        1
+        for atd in atendimentos
+        if isinstance(atd, dict)
+        and is_eligible_attendance(atd)
+        and _cliente_tem_identidade(atd.get("cliente"))
+    ) - enriched
+
+    return {
+        "clientes_enriquecidos": enriched,
+        "clientes_pendentes": still_pending,
+        "clientes_ja_embutidos": max(0, already),
+    }
 
 
 def sync_from_sgt(
@@ -404,6 +657,8 @@ def sync_from_sgt(
     - Atendimentos e produção em paralelo.
     - Colaboradores resolvidos preferencialmente via `idcolaborador2` embutido
       (evita paginar a base inteira de colaboradores).
+    - Clientes resolvidos sob demanda só para atendimentos elegíveis sem
+      `cliente` embutido (v2 stakeholders / CNPJ da proposta / filtro por id).
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -455,6 +710,17 @@ def sync_from_sgt(
         f"Coleta concluída: {len(atendimentos)} atendimentos, "
         f"{len(producao)} lançamentos de produção"
     )
+    enrich_stats = enrich_attendances_with_clients(
+        client,
+        atendimentos,
+        on_progress=_progress,
+    )
+    _progress(
+        "Clientes resolvidos: "
+        f"{enrich_stats['clientes_enriquecidos']} enriquecidos, "
+        f"{enrich_stats['clientes_ja_embutidos']} já embutidos, "
+        f"{enrich_stats['clientes_pendentes']} pendentes"
+    )
     _progress("Montando relacionamento consultor ↔ atendimento ↔ empresa")
     # Nomes vêm de idcolaborador2 embutido; lista vazia força o fallback em build.
     state = build_app_state_from_sgt(
@@ -462,6 +728,7 @@ def sync_from_sgt(
         producao=producao,
         colaboradores=[],
     )
+    state.stats.update(enrich_stats)
     _progress("Sincronização concluída")
     return state
 
@@ -473,6 +740,7 @@ __all__ = [
     "AttendanceConsultants",
     "build_attendance_consultant_index",
     "build_app_state_from_sgt",
+    "enrich_attendances_with_clients",
     "is_eligible_attendance",
     "sync_from_sgt",
 ]

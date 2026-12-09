@@ -176,11 +176,14 @@ def _load_from_handle(handle: BinaryIO, filename: str) -> AppState:
                     porte=porte,
                     shared=shared,
                     atendimentos=[],
+                    cnpj=doc,
                 )
             else:
                 card = companies[company_key]
                 if not card.porte and porte:
                     card.porte = porte
+                if not card.cnpj and doc:
+                    card.cnpj = doc
                 if shared:
                     card.shared = True
             existing_ids = {a.atendimento_id for a in companies[company_key].atendimentos}

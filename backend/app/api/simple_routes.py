@@ -59,6 +59,8 @@ def _serialize_company(c: CompanyCard, *, today: date | None = None) -> dict:
     return {
         "company_key": c.company_key,
         "nome": c.nome,
+        "cnpj": c.cnpj,
+        "cliente_id": c.cliente_id,
         "porte": c.porte or "Não informado",
         "shared": c.shared,
         "atendimentos_count": len(atendimentos),

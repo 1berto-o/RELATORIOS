@@ -47,6 +47,8 @@ class CompanyCard:
     porte: str | None
     shared: bool
     atendimentos: list[AttendanceDetail] = field(default_factory=list)
+    cnpj: str | None = None
+    cliente_id: str | None = None
 
 
 @dataclass

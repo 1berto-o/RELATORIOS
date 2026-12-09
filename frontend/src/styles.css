@@ -335,6 +335,13 @@ input {
   line-height: 1.25;
 }
 
+.company-cnpj,
+.company-porte {
+  margin: -0.35rem 0 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
 .atendimento-row {
   border: 1px solid var(--line);
   border-radius: 12px;

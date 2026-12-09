@@ -21,3 +21,5 @@ def test_app_tsx_without_redundant_copy():
     assert "Importar planilha Excel" in content
     assert "empresas_count" in content
     assert "Sincronizar SGT" in content
+    assert "formatCnpj" in content
+    assert "company-cnpj" in content
