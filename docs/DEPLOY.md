@@ -29,18 +29,22 @@ Não publicar a pasta `src/` nem o `index.html` de desenvolvimento (ele aponta p
 
 ### Deploy local com Wrangler
 
+**Obrigatório:** o script `npm run deploy` só publica `frontend/dist` e falha se o HTML ainda apontar para `/src/main.tsx` ou se o bundle não incluir a URL da API.
+
 ```bash
 cd frontend
-# Opcional, quando a API estiver no Render:
-# set VITE_API_BASE_URL=https://<seu-servico>.onrender.com/api
+# Windows PowerShell (API no Render):
+$env:VITE_API_BASE_URL="https://gestor-bp-api.onrender.com/api"
 npm ci
 npm run deploy
 ```
 
+Não execute `wrangler deploy` sem `npm run build` prévio com `VITE_API_BASE_URL`. Publicar a raiz `frontend/` (HTML de desenvolvimento) causa tela branca.
+
 Configuração em `frontend/wrangler.toml`:
 
 - Worker: `relatorios`
-- Assets: `./dist`
+- Assets: `./dist` (somente o build Vite)
 - SPA: `not_found_handling = "single-page-application"`
 
 URL típica: `https://relatorios.<conta>.workers.dev`

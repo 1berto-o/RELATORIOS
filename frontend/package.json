@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "deploy": "npm run build && wrangler deploy"
+    "predeploy:check": "node ./scripts/check-production-dist.mjs",
+    "deploy": "npm run build && npm run predeploy:check && wrangler deploy"
   },
   "dependencies": {
     "react": "^19.3.1",
