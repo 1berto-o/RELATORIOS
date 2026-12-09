@@ -1,6 +1,6 @@
 # Implantação do GESTOR B+P (Cloudflare Workers + Render)
 
-Documento de preparação para publicação. **A aplicação não exige autenticação.**
+Documento oficial de publicação. **A aplicação não exige autenticação.**
 
 Qualquer pessoa com acesso às URLs poderá consultar os dados carregados e enviar planilhas Excel.
 
@@ -14,58 +14,70 @@ Qualquer pessoa com acesso às URLs poderá consultar os dados carregados e envi
 
 Não há banco de dados. A planilha fica só na memória do processo da API.
 
-## 2. Pré-requisitos
+## 2. Fluxo único de publicação do frontend (obrigatório)
 
-- Conta GitHub com o código
-- Conta Cloudflare (Workers)
-- Conta Render
-- Node.js + npm
-- Wrangler (`npx wrangler`) autenticado (`npx wrangler login`)
+Só existe **um** fluxo oficial. Não criar pipelines concorrentes (Workers Builds, deploy hooks, publicação da raiz `frontend/`, etc.).
 
-## 3. Cloudflare Workers (frontend)
+1. **Build Vite** com a URL real da API.
+2. **Validação** de `frontend/dist` (bloqueia HTML de desenvolvimento).
+3. **Publicação exclusiva** de `frontend/dist/` no Worker `relatorios`.
+4. **Verificação pública** de HTML, JS, CSS e renderização.
 
-**Importante:** publicar sempre o diretório `frontend/dist` gerado por `npm run build`.  
-Não publicar a pasta `src/` nem o `index.html` de desenvolvimento (ele aponta para `/src/main.tsx` e resulta em página em branco).
+### Comandos oficiais (Windows PowerShell)
 
-### Deploy local com Wrangler
-
-**Obrigatório:** o script `npm run deploy` só publica `frontend/dist` e falha se o HTML ainda apontar para `/src/main.tsx` ou se o bundle não incluir a URL da API.
-
-```bash
+```powershell
 cd frontend
-# Windows PowerShell (API no Render):
 $env:VITE_API_BASE_URL="https://gestor-bp-api.onrender.com/api"
 npm ci
+npm run build
+npm run predeploy:check
+```
+
+Em seguida, publicar **somente** `frontend/dist/` no Worker existente `relatorios` (Wrangler autenticado **ou** fluxo API/MCP equivalente).
+
+Atalho com Wrangler (após login):
+
+```powershell
+cd frontend
+$env:VITE_API_BASE_URL="https://gestor-bp-api.onrender.com/api"
 npm run deploy
 ```
 
-Não execute `wrangler deploy` sem `npm run build` prévio com `VITE_API_BASE_URL`. Publicar a raiz `frontend/` (HTML de desenvolvimento) causa tela branca.
+`npm run deploy` executa: `build` → `predeploy:check` → `wrangler deploy`.
 
-Configuração em `frontend/wrangler.toml`:
+`predeploy:check` **falha** se:
+
+- `dist/index.html` estiver ausente;
+- o HTML apontar para `/src/main.tsx`;
+- faltar referência a `/assets/`;
+- o bundle JS não contiver `gestor-bp-api.onrender.com`.
+
+### Checklist pós-publish (obrigatório)
+
+1. `GET /` → HTML com `/assets/index-*.js` e `/assets/index-*.css` (nunca `/src/main.tsx`).
+2. Assets JS/CSS → HTTP 200.
+3. `/src/main.tsx` → não deve servir código-fonte (idealmente erro).
+4. Abrir a URL pública e confirmar que a UI renderiza (não tela branca).
+5. Conferir o histórico de deployments do Worker: o mais recente deve ser o publish intencional.
+
+### Proibições
+
+- Não publicar a raiz `frontend/` nem `src/`.
+- Não executar `wrangler deploy` sem `npm run build` + `VITE_API_BASE_URL`.
+- Não ativar Workers Builds / Git auto-deploy para este Worker sem validar que o output é `dist/`.
+- Não manter editores do Dashboard com “Save and Deploy” sobre arquivos-fonte.
+- Não criar segundo Worker nem segundo fluxo de CI para o mesmo site.
+
+## 3. Configuração Wrangler
+
+Arquivo: `frontend/wrangler.toml`
 
 - Worker: `relatorios`
 - Assets: `./dist` (somente o build Vite)
 - SPA: `not_found_handling = "single-page-application"`
+- `compatibility_date`: alinhar ao valor do publish controlado
 
-URL típica: `https://relatorios.<conta>.workers.dev`
-
-### Build / variável da API
-
-| Variável | Quando |
-|----------|--------|
-| `VITE_API_BASE_URL` | Definir no build se a API já estiver publicada (ex.: `https://....onrender.com/api`) |
-
-Sem essa variável, a UI ainda carrega; as consultas à API falham até a URL ser configurada e o frontend recompilado.
-
-### Alternativa: Cloudflare Pages
-
-| Campo | Valor |
-|-------|--------|
-| Root directory | `frontend` |
-| Build command | `npm ci && npm run build` |
-| Build output directory | `dist` |
-
-SPA: `frontend/public/_redirects` redireciona para `index.html`.
+URL: `https://relatorios.humbertobezerradeoliveira.workers.dev`
 
 ## 4. Render (Web Service)
 
@@ -81,7 +93,7 @@ Variáveis:
 | Variável | Obrigatória | Notas |
 |----------|-------------|-------|
 | `APP_ENV` | Sim | `production` |
-| `FRONTEND_ORIGIN` | Sim | URL exacta do Pages (sem barra final) |
+| `FRONTEND_ORIGIN` | Sim | URL exacta do Worker (sem barra final) |
 | `MAX_UPLOAD_MB` | Não | padrão `15` |
 | `PYTHONPATH` | Sim | `.` |
 | `PORT` | Automática | fornecida pelo Render |
@@ -90,13 +102,13 @@ Alternativa: blueprint `render.yaml` na raiz.
 
 ## 5. CORS
 
-- `FRONTEND_ORIGIN` = origem exacta HTTPS do site no Pages.
+- `FRONTEND_ORIGIN` = origem exacta HTTPS do frontend.
 - Credenciais de cookies **não** são usadas.
 - CORS restringe origens do browser; **não** substitui autenticação.
 
 ## 6. Testar
 
-1. Abrir o site no Pages — deve ir direto à interface (sem login).
+1. Abrir o Worker — deve ir direto à interface (sem login).
 2. `GET /api/health` → `{"status":"ok"}`.
 3. Importar um `.xlsx`.
 4. Listar funcionários e empresas em execução.
@@ -127,3 +139,17 @@ cd frontend
 # VITE_API_BASE_URL=http://127.0.0.1:8000/api
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
+
+## 10. Incidentes de tela branca (referência)
+
+Sintoma típico: HTML público com `<script type="module" src="/src/main.tsx">` e assets `/assets/*` em 404.
+
+Causa típica: um publish `source: wrangler` sobrescreveu o Worker com a árvore de desenvolvimento, em vez de `dist/`.
+
+Fingerprints observados em publishes incorretos:
+
+- `compatibility_date` diferente do `wrangler.toml` controlado;
+- ausência de `not_found_handling = single-page-application`;
+- sequência de audit log com `script_update` → `script_deploy` → `patch_settings` → `script_on_subdomain`.
+
+Recuperação: republicar exclusivamente `frontend/dist/` pelo fluxo da secção 2 e revalidar a URL pública.
