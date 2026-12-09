@@ -19,6 +19,7 @@ from app.services.simple_store import (
     AttendanceDetail,
     CompanyCard,
     EmployeeCard,
+    ParticipantInfo,
 )
 
 logger = logging.getLogger(__name__)
@@ -263,9 +264,24 @@ def build_app_state_from_sgt(
         )
 
         links = cons_index.get(atd_id_int)
-        if not links or not links.colaborador_ids:
+        participantes: list[ParticipantInfo] = []
+        if links and links.colaborador_ids:
+            for cid in sorted(links.colaborador_ids):
+                participantes.append(
+                    ParticipantInfo(
+                        id=str(cid),
+                        nome=colab_by_id.get(cid, f"Colaborador {cid}"),
+                    )
+                )
+
+        # Responsável estimado = colaborador do lançamento mais recente com data confiável.
+        # Sem data confiável: não inventar; atendimento vai para categoria sem consultor.
+        owner_id: int | None = links.last_colaborador_id if links else None
+        if not links or not links.colaborador_ids or owner_id is None:
             unassigned_count += 1
             detail.sem_consultor = True
+            detail.participantes = participantes
+            detail.shared = len(participantes) > 1
             bucket = ensure_employee(UNASSIGNED_EMPLOYEE_ID, UNASSIGNED_EMPLOYEE_NAME)
             companies: dict[str, CompanyCard] = bucket["companies"]
             if company_key not in companies:
@@ -285,52 +301,54 @@ def build_app_state_from_sgt(
                 companies[company_key].atendimentos.append(detail)
             continue
 
-        shared = len(links.colaborador_ids) > 1
-        detail.shared = shared
-        if links.last_colaborador_id is not None:
-            detail.ultimo_consultor_id = str(links.last_colaborador_id)
-            detail.ultimo_consultor_nome = colab_by_id.get(
-                links.last_colaborador_id, f"Colaborador {links.last_colaborador_id}"
-            )
+        owner_nome = colab_by_id.get(owner_id, f"Colaborador {owner_id}")
+        others = [p for p in participantes if p.id != str(owner_id)]
+        has_others = len(others) > 0
+        detail.shared = has_others
+        detail.responsavel_estimado_id = str(owner_id)
+        detail.responsavel_estimado_nome = owner_nome
+        detail.ultimo_consultor_id = detail.responsavel_estimado_id
+        detail.ultimo_consultor_nome = detail.responsavel_estimado_nome
+        detail.participantes = others
 
-        for cid in sorted(links.colaborador_ids):
-            nome = colab_by_id.get(cid, f"Colaborador {cid}")
-            eid = _norm_name(nome) or f"colab:{cid}"
-            bucket = ensure_employee(eid, nome)
-            companies = bucket["companies"]
-            if company_key not in companies:
-                companies[company_key] = CompanyCard(
-                    company_key=company_key,
-                    nome=company_name,
-                    porte=porte,
-                    shared=shared,
-                    atendimentos=[],
+        eid = _norm_name(owner_nome) or f"colab:{owner_id}"
+        bucket = ensure_employee(eid, owner_nome)
+        companies = bucket["companies"]
+        if company_key not in companies:
+            companies[company_key] = CompanyCard(
+                company_key=company_key,
+                nome=company_name,
+                porte=porte,
+                shared=has_others,
+                atendimentos=[],
+            )
+        else:
+            card = companies[company_key]
+            if not card.porte and porte:
+                card.porte = porte
+            if has_others:
+                card.shared = True
+        existing = {a.atendimento_id for a in companies[company_key].atendimentos}
+        if detail.atendimento_id not in existing:
+            companies[company_key].atendimentos.append(
+                AttendanceDetail(
+                    atendimento_id=detail.atendimento_id,
+                    porte=detail.porte,
+                    data_execucao=detail.data_execucao,
+                    data_emissao=detail.data_emissao,
+                    data_negociacao=detail.data_negociacao,
+                    data_aceitacao=detail.data_aceitacao,
+                    status=detail.status,
+                    produto_nacional=detail.produto_nacional,
+                    sem_consultor=False,
+                    shared=has_others,
+                    responsavel_estimado_id=detail.responsavel_estimado_id,
+                    responsavel_estimado_nome=detail.responsavel_estimado_nome,
+                    ultimo_consultor_id=detail.ultimo_consultor_id,
+                    ultimo_consultor_nome=detail.ultimo_consultor_nome,
+                    participantes=list(others),
                 )
-            else:
-                card = companies[company_key]
-                if not card.porte and porte:
-                    card.porte = porte
-                if shared:
-                    card.shared = True
-            existing = {a.atendimento_id for a in companies[company_key].atendimentos}
-            if detail.atendimento_id not in existing:
-                # Cópia por consultor para evitar mutação cruzada de flags.
-                companies[company_key].atendimentos.append(
-                    AttendanceDetail(
-                        atendimento_id=detail.atendimento_id,
-                        porte=detail.porte,
-                        data_execucao=detail.data_execucao,
-                        data_emissao=detail.data_emissao,
-                        data_negociacao=detail.data_negociacao,
-                        data_aceitacao=detail.data_aceitacao,
-                        status=detail.status,
-                        produto_nacional=detail.produto_nacional,
-                        sem_consultor=False,
-                        shared=shared,
-                        ultimo_consultor_id=detail.ultimo_consultor_id,
-                        ultimo_consultor_nome=detail.ultimo_consultor_nome,
-                    )
-                )
+            )
 
     # Ordenação estável: sem consultor no fim da lista de funcionários.
     employee_cards: list[EmployeeCard] = []

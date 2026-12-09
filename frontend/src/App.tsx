@@ -119,11 +119,23 @@ function AttendanceBlock({
         ) : (
           <span className="badge badge-none">Não iniciada</span>
         )}
-        {a.shared ? <span className="badge badge-shared">Compartilhado</span> : null}
         {a.sem_consultor ? (
           <span className="badge badge-none">Sem consultor identificado</span>
+        ) : (
+          <span className="badge badge-shared">Responsável estimado</span>
+        )}
+        {a.participantes && a.participantes.length > 0 ? (
+          <span className="badge badge-none" title={a.participantes.map((p) => p.nome).join(", ")}>
+            +{a.participantes.length}{" "}
+            {a.participantes.length === 1 ? "participante" : "participantes"}
+          </span>
         ) : null}
       </div>
+      {a.participantes && a.participantes.length > 0 ? (
+        <p className="participantes-line">
+          Também registraram horas: {a.participantes.map((p) => p.nome).join(", ")}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -346,13 +358,23 @@ export default function App() {
             </button>
           ) : null}
           <div className="screen-titles">
-            {screen === "funcionarios" ? <h1>Funcionários</h1> : null}
+            {screen === "funcionarios" ? (
+              <>
+                <h1>Responsáveis estimados</h1>
+                <p className="context-note">
+                  Lista principal por responsável estimado (último lançamento de horas). Outros
+                  colaboradores que registraram horas aparecem nos atendimentos.
+                </p>
+              </>
+            ) : null}
             {screen === "empresas" && selectedFunc ? (
               <p className="context">
                 {selectedFunc.nome}
                 {selectedFunc.sem_consultor ? (
                   <span className="context-note"> · sem vínculo por produção apropriada</span>
-                ) : null}
+                ) : (
+                  <span className="context-note"> · responsável estimado</span>
+                )}
               </p>
             ) : null}
           </div>
@@ -434,7 +456,9 @@ export default function App() {
                   <article key={e.company_key} className="company-card">
                     <header className="company-head">
                       <h2>{e.nome}</h2>
-                      {e.shared ? <span className="badge badge-shared">Compartilhada</span> : null}
+                      {e.shared ? (
+                        <span className="badge badge-shared">Com participantes adicionais</span>
+                      ) : null}
                     </header>
                     {e.atendimentos.map((a, idx) => (
                       <AttendanceBlock

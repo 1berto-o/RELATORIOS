@@ -41,8 +41,11 @@ def _serialize_attendance(a: AttendanceDetail, *, today: date | None = None) -> 
         "produto_nacional": a.produto_nacional,
         "sem_consultor": bool(a.sem_consultor),
         "shared": bool(a.shared),
-        "ultimo_consultor_id": a.ultimo_consultor_id,
-        "ultimo_consultor_nome": a.ultimo_consultor_nome,
+        "responsavel_estimado_id": a.responsavel_estimado_id or a.ultimo_consultor_id,
+        "responsavel_estimado_nome": a.responsavel_estimado_nome or a.ultimo_consultor_nome,
+        "ultimo_consultor_id": a.ultimo_consultor_id or a.responsavel_estimado_id,
+        "ultimo_consultor_nome": a.ultimo_consultor_nome or a.responsavel_estimado_nome,
+        "participantes": [{"id": p.id, "nome": p.nome} for p in a.participantes],
         "prazo": prazo,
     }
 

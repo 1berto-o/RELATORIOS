@@ -127,15 +127,38 @@ def test_multi_consultant_same_company_no_duplicate_company_count():
             {"id": 2, "nome": "Bruno Costa"},
         ],
     )
+    # Visão principal apenas pelo responsável estimado (último lançamento = Bruno).
     nomes = {e.nome for e in state.employees}
-    assert nomes == {"Ana Silva", "Bruno Costa"}
-    for e in state.employees:
-        companies = state.companies_by_employee[e.id]
-        assert len(companies) == 1
-        assert companies[0].shared is True
-        assert companies[0].atendimentos[0].shared is True
-    # Mesma empresa para dois consultores: contagem distinta de CNPJ/chave = 1
+    assert nomes == {"Bruno Costa"}
+    companies = state.companies_by_employee[state.employees[0].id]
+    assert len(companies) == 1
+    atd = companies[0].atendimentos[0]
+    assert atd.responsavel_estimado_nome == "Bruno Costa"
+    assert {p.nome for p in atd.participantes} == {"Ana Silva"}
+    assert atd.shared is True
+    assert companies[0].shared is True
     assert state.stats["empresas_distintas"] == 1
+
+
+def test_no_reliable_launch_date_goes_unassigned():
+    state = build_app_state_from_sgt(
+        atendimentos=[_atd(11)],
+        producao=[
+            {
+                "id": 1,
+                "idatendimento": 11,
+                "idcolaborador": 1,
+                "datadeapropriacao": None,
+                "idcolaborador2": {"id": 1, "nome": "Ana"},
+            }
+        ],
+        colaboradores=[{"id": 1, "nome": "Ana"}],
+    )
+    assert any(e.id == UNASSIGNED_EMPLOYEE_ID for e in state.employees)
+    atd = state.companies_by_employee[UNASSIGNED_EMPLOYEE_ID][0].atendimentos[0]
+    assert atd.sem_consultor is True
+    assert atd.responsavel_estimado_id is None
+    assert {p.nome for p in atd.participantes} == {"Ana"}
 
 
 def test_status_and_product_filters():
@@ -263,12 +286,15 @@ def test_sync_endpoint_with_mock(monkeypatch, client: TestClient):
     assert body["stats"]["atendimentos_em_execucao"] == 1
 
     funcs = client.get("/api/funcionarios").json()["items"]
-    assert {f["nome"] for f in funcs} == {"Ana Silva", "Bruno Costa"}
-    ana = next(f for f in funcs if f["nome"] == "Ana Silva")
-    assert ana["empresas_count"] == 1
-    emp = client.get(f"/api/funcionarios/{ana['id']}/empresas").json()["items"]
+    assert {f["nome"] for f in funcs} == {"Bruno Costa"}
+    bruno = next(f for f in funcs if f["nome"] == "Bruno Costa")
+    assert bruno["empresas_count"] == 1
+    emp = client.get(f"/api/funcionarios/{bruno['id']}/empresas").json()["items"]
     assert emp[0]["shared"] is True
-    assert emp[0]["atendimentos"][0]["shared"] is True
+    atd = emp[0]["atendimentos"][0]
+    assert atd["shared"] is True
+    assert atd["responsavel_estimado_nome"] == "Bruno Costa"
+    assert {p["nome"] for p in atd["participantes"]} == {"Ana Silva"}
 
 
 def test_status_exposes_sgt_flags(client: TestClient, monkeypatch):

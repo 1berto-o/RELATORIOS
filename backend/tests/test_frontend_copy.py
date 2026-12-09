@@ -15,8 +15,9 @@ def test_app_tsx_without_redundant_copy():
     assert "Nenhuma planilha carregada — importe o Excel para consultar." not in content
 
     # Título da primeira tela e importação permanecem; título da 2ª tela removido.
-    assert "Funcionários" in content
+    assert "Responsáveis estimados" in content
     assert 'Empresas em execução"' not in content
     assert ">Empresas em execução<" not in content
     assert "Importar planilha Excel" in content
     assert "empresas_count" in content
+    assert "Sincronizar SGT" in content

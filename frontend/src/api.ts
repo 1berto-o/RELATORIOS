@@ -121,8 +121,11 @@ export type AtendimentoPrazo = {
   produto_nacional?: string | null;
   sem_consultor?: boolean;
   shared?: boolean;
+  responsavel_estimado_id?: string | null;
+  responsavel_estimado_nome?: string | null;
   ultimo_consultor_id?: string | null;
   ultimo_consultor_nome?: string | null;
+  participantes?: Array<{ id: string; nome: string }>;
   prazo: PrazoInfo;
 };
 

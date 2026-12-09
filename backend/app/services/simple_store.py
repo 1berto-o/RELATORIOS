@@ -13,6 +13,12 @@ UNASSIGNED_EMPLOYEE_NAME = "Sem consultor identificado"
 
 
 @dataclass
+class ParticipantInfo:
+    id: str
+    nome: str
+
+
+@dataclass
 class AttendanceDetail:
     atendimento_id: str
     porte: str | None
@@ -25,8 +31,13 @@ class AttendanceDetail:
     produto_nacional: str | None = None
     sem_consultor: bool = False
     shared: bool = False
+    # Aproximação pelo lançamento mais recente (não é responsável oficial da API).
+    responsavel_estimado_id: str | None = None
+    responsavel_estimado_nome: str | None = None
+    # Compatibilidade com payloads anteriores.
     ultimo_consultor_id: str | None = None
     ultimo_consultor_nome: str | None = None
+    participantes: list[ParticipantInfo] = field(default_factory=list)
 
 
 @dataclass
