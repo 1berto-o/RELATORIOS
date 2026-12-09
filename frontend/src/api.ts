@@ -11,6 +11,19 @@ export function getApiBase() {
   return API_BASE;
 }
 
+function networkErrorMessage(err: unknown): Error {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (
+    err instanceof TypeError ||
+    /failed to fetch|networkerror|load failed|network request failed|fetch failed/i.test(raw)
+  ) {
+    return new Error(
+      "Não foi possível contactar a API. O servidor pode estar iniciando (plano gratuito) ou a conexão falhou. Aguarde cerca de 1 minuto e tente novamente."
+    );
+  }
+  return err instanceof Error ? err : new Error(raw);
+}
+
 async function parseError(res: Response): Promise<string> {
   let detail = res.statusText;
   try {
@@ -23,6 +36,30 @@ async function parseError(res: Response): Promise<string> {
   return typeof detail === "string" ? detail : JSON.stringify(detail);
 }
 
+/** Acorda a API no Render Free antes de uploads longos. */
+export async function ensureApiAwake(): Promise<void> {
+  if (!API_BASE) {
+    throw new Error(
+      "API não configurada. Defina VITE_API_BASE_URL no build (URL do backend incluindo /api)."
+    );
+  }
+  const waitsMs = [0, 2000, 3000, 5000, 8000, 12000];
+  let lastErr: unknown;
+  for (const wait of waitsMs) {
+    if (wait > 0) {
+      await new Promise((resolve) => window.setTimeout(resolve, wait));
+    }
+    try {
+      const res = await fetch(`${API_BASE}/health`, { method: "GET", cache: "no-store" });
+      if (res.ok) return;
+      lastErr = new Error(`Health HTTP ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw networkErrorMessage(lastErr);
+}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (!API_BASE) {
     throw new Error(
@@ -31,14 +68,20 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   const headers = new Headers(init?.headers ?? undefined);
+  // Não definir Content-Type em FormData — o browser precisa do boundary multipart.
   if (init?.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+    });
+  } catch (err) {
+    throw networkErrorMessage(err);
+  }
 
   if (!res.ok) {
     throw new Error(await parseError(res));
@@ -103,8 +146,9 @@ export const fetchEmpresas = (employeeId: string) =>
   );
 
 export async function importExcel(file: File) {
+  await ensureApiAwake();
   const form = new FormData();
-  form.append("file", file);
+  form.append("file", file, file.name);
   return api<{
     ok: boolean;
     message: string;

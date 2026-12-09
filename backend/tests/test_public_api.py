@@ -62,6 +62,37 @@ def test_rejects_invalid_upload(client):
         files={"file": ("nota.txt", b"nao-e-excel", "text/plain")},
     )
     assert resp.status_code == 400
+    assert "xlsx" in resp.json()["detail"].lower()
+
+
+def test_rejects_oversized_upload(client, tmp_path: Path):
+    from types import SimpleNamespace
+
+    from app.core.config import get_settings
+    from app.main import app
+
+    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(
+        max_upload_mb=1,
+        max_upload_bytes=64,
+    )
+    try:
+        big = tmp_path / "big.xlsx"
+        big.write_bytes(b"PK" + b"0" * 128)
+        with big.open("rb") as fh:
+            resp = client.post(
+                "/api/import",
+                files={
+                    "file": (
+                        "big.xlsx",
+                        fh,
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+                },
+            )
+        assert resp.status_code == 400
+        assert "excede" in resp.json()["detail"].lower()
+    finally:
+        app.dependency_overrides.pop(get_settings, None)
 
 
 def test_cors_allowed_and_blocked(client):
@@ -74,6 +105,18 @@ def test_cors_allowed_and_blocked(client):
     )
     assert allowed.status_code in {200, 204}
     assert allowed.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+
+    preflight_import = client.options(
+        "/api/import",
+        headers={
+            "Origin": "http://127.0.0.1:5173",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert preflight_import.status_code in {200, 204}
+    assert preflight_import.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+    assert "POST" in (preflight_import.headers.get("access-control-allow-methods") or "").upper()
 
     blocked = client.options(
         "/api/health",

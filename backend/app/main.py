@@ -23,7 +23,9 @@ app.add_middleware(
     allow_origins=settings.cors_origin_list,
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    # Multipart upload dispara preflight; aceitar os headers pedidos pelo browser.
+    allow_headers=["*"],
+    max_age=600,
 )
 
 app.include_router(router, prefix=settings.api_prefix)
