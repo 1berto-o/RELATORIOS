@@ -302,11 +302,10 @@ export default function App() {
                         className="person-card"
                         onClick={() => void openFuncionario(f)}
                       >
-                        <span className="person-name">
-                          {f.nome}
-                          <span className="person-meta">
-                            {" · "}
-                            {f.empresas_count}{" "}
+                        <span className="person-name">{f.nome}</span>
+                        <span className="person-empresas" aria-label={`${f.empresas_count} ${f.empresas_count === 1 ? "empresa" : "empresas"}`}>
+                          <span className="person-empresas-count">{f.empresas_count}</span>
+                          <span className="person-empresas-label">
                             {f.empresas_count === 1 ? "empresa" : "empresas"}
                           </span>
                         </span>

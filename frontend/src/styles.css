@@ -211,12 +211,15 @@ input {
   border: 1px solid var(--line);
   background: var(--surface);
   border-radius: var(--radius);
-  padding: 1.25rem 1.3rem;
+  padding: 1.1rem 1.2rem;
   cursor: pointer;
   box-shadow: var(--shadow);
-  display: grid;
-  gap: 0.55rem;
-  min-height: 118px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem;
+  min-height: 112px;
   transition: border-color 0.15s ease, transform 0.15s ease;
 }
 
@@ -232,10 +235,31 @@ input {
   color: var(--ink);
 }
 
-.person-meta {
-  font-size: 0.92rem;
-  font-weight: 500;
+.person-empresas {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin-top: auto;
+  padding: 0.35rem 0.7rem;
+  border-radius: 10px;
+  background: var(--neutral-bg);
+  border: 1px solid #d7e1e8;
+  color: var(--brand-deep);
+  line-height: 1.2;
+}
+
+.person-empresas-count {
+  font-size: 1.05rem;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.person-empresas-label {
+  font-size: 0.78rem;
+  font-weight: 600;
   color: var(--muted);
+  text-transform: lowercase;
 }
 
 .company-card {
