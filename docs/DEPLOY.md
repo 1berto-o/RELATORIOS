@@ -53,6 +53,8 @@ npm run deploy
 - o bundle JS não contiver `gestor-bp-api.onrender.com`;
 - existir `dist/_redirects` (conflita com `not_found_handling` SPA e causa loop de redirect).
 
+Ao publicar assets via API Cloudflare, enviar cada arquivo com nome/extensão e `Content-Type` corretos (`application/javascript`, `text/css`, `text/html`). Upload em base64 sem tipo MIME deixa o Worker sem `Content-Type` e o browser não executa o módulo ES (tela em branco).
+
 ### Checklist pós-publish (obrigatório)
 
 1. `GET /` → HTML com `/assets/index-*.js` e `/assets/index-*.css` (nunca `/src/main.tsx`).
