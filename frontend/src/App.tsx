@@ -202,10 +202,10 @@ function MultiFilter<T extends { id: string; nome: string; atendimentos_count: n
 
   const valueLabel =
     selectedIds.length === 0
-      ? `Nenhum ${label.toLowerCase()}`
+      ? `Nenhum selecionado`
       : selectedIds.length === items.length
-        ? `Todos os ${label.toLowerCase()}`
-        : `${selectedIds.length} ${label.toLowerCase()}${selectedIds.length === 1 ? "" : "s"}`;
+        ? `Todos`
+        : `${selectedIds.length} selecionado${selectedIds.length === 1 ? "" : "s"}`;
 
   function toggle(id: string) {
     if (selectedSet.has(id)) onChange(selectedIds.filter((x) => x !== id));
@@ -363,17 +363,14 @@ export default function App() {
   }, []);
 
   const refreshFuncionarios = useCallback(
-    async (q?: string, productIds?: string[], groupIds?: string[]) => {
+    async (q?: string, productIds?: string[] | null, groupIds?: string[] | null) => {
       setBusy(true);
       setError(null);
       try {
-        const pIds = productIds ?? selectedProductIds;
-        const gIds = groupIds ?? selectedGroupIds;
-        const data = await fetchFuncionarios(
-          q,
-          filtersReady ? pIds : undefined,
-          filtersReady ? gIds : undefined
-        );
+        // Args explícitos sempre vencem; senão usa a seleção atual do navegador.
+        const pIds = productIds !== undefined ? productIds : selectedProductIds;
+        const gIds = groupIds !== undefined ? groupIds : selectedGroupIds;
+        const data = await fetchFuncionarios(q, pIds, gIds);
         setLoaded(data.loaded);
         setSourceKind(data.source_kind ?? null);
         setSyncedAt(data.synced_at ?? null);
@@ -384,7 +381,7 @@ export default function App() {
         setBusy(false);
       }
     },
-    [filtersReady, selectedProductIds, selectedGroupIds]
+    [selectedProductIds, selectedGroupIds]
   );
 
   const refreshStatus = useCallback(async () => {
