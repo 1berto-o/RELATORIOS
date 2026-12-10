@@ -50,7 +50,8 @@ npm run deploy
 - `dist/index.html` estiver ausente;
 - o HTML apontar para `/src/main.tsx`;
 - faltar referência a `/assets/`;
-- o bundle JS não contiver `gestor-bp-api.onrender.com`.
+- o bundle JS não contiver `gestor-bp-api.onrender.com`;
+- existir `dist/_redirects` (conflita com `not_found_handling` SPA e causa loop de redirect).
 
 ### Checklist pós-publish (obrigatório)
 

@@ -177,6 +177,7 @@ def _merge_products_catalog(
                 isativo=existing.isativo,
                 isbasenacional=existing.isbasenacional,
                 codigodn=existing.codigodn,
+                categoria=existing.categoria,
                 atendimentos_count=count,
                 source=existing.source,
             )
@@ -427,6 +428,7 @@ def build_app_state_from_sgt(
             status=status,
             produto_nacional=produto,
             produto_id=pid,
+            titulo=_text(atd.get("titulo")),
             sem_consultor=False,
             shared=False,
         )
@@ -516,6 +518,7 @@ def build_app_state_from_sgt(
                     status=detail.status,
                     produto_nacional=detail.produto_nacional,
                     produto_id=detail.produto_id,
+                    titulo=detail.titulo,
                     sem_consultor=False,
                     shared=has_others,
                     responsavel_estimado_id=detail.responsavel_estimado_id,

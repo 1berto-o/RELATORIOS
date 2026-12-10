@@ -60,16 +60,25 @@ export async function ensureApiAwake(): Promise<void> {
   throw networkErrorMessage(lastErr);
 }
 
-function withProductQuery(path: string, productIds?: string[] | null): string {
-  if (productIds === undefined || productIds === null) return path;
+function withFilterQuery(
+  path: string,
+  opts?: { productIds?: string[] | null; groupIds?: string[] | null }
+): string {
   const qs = new URLSearchParams();
-  if (productIds.length === 0) {
-    qs.append("produto", "");
-  } else {
-    for (const id of productIds) qs.append("produto", id);
+  const productIds = opts?.productIds;
+  const groupIds = opts?.groupIds;
+  if (productIds !== undefined && productIds !== null) {
+    if (productIds.length === 0) qs.append("produto", "");
+    else for (const id of productIds) qs.append("produto", id);
   }
+  if (groupIds !== undefined && groupIds !== null) {
+    if (groupIds.length === 0) qs.append("grupo", "");
+    else for (const id of groupIds) qs.append("grupo", id);
+  }
+  const encoded = qs.toString();
+  if (!encoded) return path;
   const sep = path.includes("?") ? "&" : "?";
-  return `${path}${sep}${qs.toString()}`;
+  return `${path}${sep}${encoded}`;
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -99,7 +108,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(await parseError(res));
   }
   if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
+  return res.json() as T;
 }
 
 export type Funcionario = {
@@ -130,6 +139,7 @@ export type Produto = {
   isativo?: boolean | null;
   isbasenacional?: boolean | null;
   codigodn?: string | null;
+  categoria?: string | null;
   atendimentos_count: number;
   source?: string;
 };
@@ -143,6 +153,27 @@ export type ProdutosResp = {
   items: Produto[];
 };
 
+export type GrupoServico = {
+  id: string;
+  nome: string;
+  product_ids: string[];
+  confianca: string;
+  criterio: string;
+  atendimentos_count: number;
+};
+
+export type GruposResp = {
+  loaded: boolean;
+  source_kind?: string | null;
+  default_selected_ids: string[];
+  combinacao?: {
+    grupos: string;
+    produtos: string;
+    selecao_vazia: string;
+  };
+  items: GrupoServico[];
+};
+
 export type AtendimentoPrazo = {
   atendimento_id: string;
   porte: string;
@@ -151,6 +182,7 @@ export type AtendimentoPrazo = {
   status?: string | null;
   produto_nacional?: string | null;
   produto_id?: string | null;
+  titulo?: string | null;
   sem_consultor?: boolean;
   shared?: boolean;
   responsavel_estimado_id?: string | null;
@@ -195,7 +227,13 @@ export const fetchStatus = () => api<StatusResp>("/status");
 
 export const fetchProdutos = () => api<ProdutosResp>("/produtos");
 
-export const fetchFuncionarios = (q?: string, productIds?: string[] | null) => {
+export const fetchGrupos = () => api<GruposResp>("/grupos");
+
+export const fetchFuncionarios = (
+  q?: string,
+  productIds?: string[] | null,
+  groupIds?: string[] | null
+) => {
   const base = `/funcionarios${q ? `?q=${encodeURIComponent(q)}` : ""}`;
   return api<{
     loaded: boolean;
@@ -203,12 +241,19 @@ export const fetchFuncionarios = (q?: string, productIds?: string[] | null) => {
     source_kind?: string | null;
     synced_at?: string | null;
     items: Funcionario[];
-  }>(withProductQuery(base, productIds));
+  }>(withFilterQuery(base, { productIds, groupIds }));
 };
 
-export const fetchEmpresas = (employeeId: string, productIds?: string[] | null) =>
+export const fetchEmpresas = (
+  employeeId: string,
+  productIds?: string[] | null,
+  groupIds?: string[] | null
+) =>
   api<{ funcionario: Funcionario; referencia: string; items: EmpresaCard[] }>(
-    withProductQuery(`/funcionarios/${encodeURIComponent(employeeId)}/empresas`, productIds)
+    withFilterQuery(`/funcionarios/${encodeURIComponent(employeeId)}/empresas`, {
+      productIds,
+      groupIds,
+    })
   );
 
 export async function importExcel(file: File) {

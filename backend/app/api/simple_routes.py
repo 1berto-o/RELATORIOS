@@ -12,6 +12,13 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from app.core.config import Settings, get_settings
 from app.services.deadline import compute_deadline, today_sao_paulo
 from app.services.product_catalog import default_selected_ids, product_to_dict
+from app.services.service_groups import (
+    SERVICE_GROUPS,
+    count_attendances_for_group,
+    default_selected_group_ids,
+    group_to_dict,
+    known_group_ids,
+)
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
 from app.services.sgt_sync import sync_from_sgt
 from app.services.simple_excel import load_workbook_bytes
@@ -21,9 +28,10 @@ from app.services.simple_store import (
     CompanyCard,
     clear_state,
     count_companies_for_employee,
-    filter_companies_by_products,
+    filter_companies_for_view,
     get_state,
     product_ids_in_catalog,
+    products_by_id_map,
     set_state,
 )
 from app.services.sync_guard import sync_guard, sync_status_payload
@@ -48,6 +56,7 @@ def _serialize_attendance(a: AttendanceDetail, *, today: date | None = None) -> 
         "status": a.status,
         "produto_nacional": a.produto_nacional,
         "produto_id": a.produto_id,
+        "titulo": a.titulo,
         "sem_consultor": bool(a.sem_consultor),
         "shared": bool(a.shared),
         "responsavel_estimado_id": a.responsavel_estimado_id or a.ultimo_consultor_id,
@@ -81,12 +90,34 @@ def _parse_product_filter(produto: list[str] | None) -> set[str] | None:
     if not cleaned:
         return set()
     state = get_state()
+    # Sem dados carregados: não 400 — retorna vazio (API reiniciou / ainda sem sync).
+    if not state.source_filename:
+        return set()
     known = product_ids_in_catalog(state)
+    if not known:
+        return set()
     unknown = sorted({p for p in cleaned if p not in known})
     if unknown:
         raise HTTPException(
             status_code=400,
             detail=f"Produto(s) inválido(s) ou inexistente(s) no catálogo: {', '.join(unknown)}",
+        )
+    return set(cleaned)
+
+
+def _parse_group_filter(grupo: list[str] | None) -> set[str] | None:
+    """Interpreta query de grupos. None=sem filtro; set vazio=nenhum."""
+    if grupo is None:
+        return None
+    cleaned = [g.strip() for g in grupo if g is not None and str(g).strip()]
+    if not cleaned:
+        return set()
+    known = known_group_ids()
+    unknown = sorted({g for g in cleaned if g not in known})
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Grupo(s) inválido(s): {', '.join(unknown)}",
         )
     return set(cleaned)
 
@@ -148,7 +179,8 @@ def status(settings: Settings = Depends(get_settings)) -> dict:
         "single_instance_required": True,
         "note": (
             "Os dados ficam em memória e são compartilhados por todos os visitantes. "
-            "Filtros de produto são por navegador e não alteram o estado global. "
+            "Filtros de grupos e produtos são por navegador e não alteram o estado global. "
+            "Grupos usam união; combinação com produtos usa interseção. "
             "A sincronização SGT é operação única do sistema. "
             "Manter uma única instância do backend. "
             "Reinício da API exige nova importação Excel ou sincronização SGT."
@@ -169,6 +201,36 @@ def list_produtos() -> dict:
         "source_endpoint_referencia": "/integracao-produto-nacional",
         "default_selected_ids": default_selected_ids(state.products),
         "items": [product_to_dict(p) for p in state.products],
+        **sync_status_payload(),
+    }
+
+
+@router.get("/grupos")
+def list_grupos() -> dict:
+    """Nove grupos de serviços confirmados pelo cliente."""
+    state = get_state()
+    products = products_by_id_map(state)
+    items = [
+        group_to_dict(
+            g,
+            atendimentos_count=count_attendances_for_group(
+                state.companies_by_employee,
+                g.id,
+                products_by_id=products,
+            ),
+        )
+        for g in SERVICE_GROUPS
+    ]
+    return {
+        "loaded": bool(state.source_filename),
+        "source_kind": state.source_kind,
+        "default_selected_ids": default_selected_group_ids(),
+        "combinacao": {
+            "grupos": "uniao",
+            "produtos": "intersecao_com_grupos",
+            "selecao_vazia": "nenhum_atendimento",
+        },
+        "items": items,
         **sync_status_payload(),
     }
 
@@ -278,9 +340,11 @@ def clear_data() -> dict:
 def list_funcionarios(
     q: str | None = None,
     produto: list[str] | None = Query(default=None),
+    grupo: list[str] | None = Query(default=None),
 ) -> dict:
     state = get_state()
     selected = _parse_product_filter(produto)
+    selected_groups = _parse_group_filter(grupo)
     items = state.employees
     if q and q.strip():
         needle = q.strip().lower()
@@ -288,8 +352,13 @@ def list_funcionarios(
 
     serialized = []
     for e in items:
-        empresas_count = count_companies_for_employee(state, e.id, selected)
-        if selected is not None and empresas_count == 0:
+        empresas_count = count_companies_for_employee(
+            state,
+            e.id,
+            selected,
+            selected_group_ids=selected_groups,
+        )
+        if (selected is not None or selected_groups is not None) and empresas_count == 0:
             continue
         serialized.append(
             {
@@ -306,6 +375,7 @@ def list_funcionarios(
         "source_kind": state.source_kind,
         "synced_at": state.synced_at,
         "produto_ids": sorted(selected) if selected is not None else None,
+        "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
         "items": serialized,
         **sync_status_payload(),
     }
@@ -315,15 +385,19 @@ def list_funcionarios(
 def list_empresas(
     employee_id: str,
     produto: list[str] | None = Query(default=None),
+    grupo: list[str] | None = Query(default=None),
 ) -> dict:
     state = get_state()
     employee = next((e for e in state.employees if e.id == employee_id), None)
     if not employee:
         raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
     selected = _parse_product_filter(produto)
-    companies = filter_companies_by_products(
+    selected_groups = _parse_group_filter(grupo)
+    companies = filter_companies_for_view(
         state.companies_by_employee.get(employee_id, []),
-        selected,
+        selected_group_ids=selected_groups,
+        selected_product_ids=selected,
+        products_by_id=products_by_id_map(state),
     )
     today = today_sao_paulo()
     return {
@@ -336,5 +410,6 @@ def list_empresas(
         "referencia": today.isoformat(),
         "timezone": "America/Sao_Paulo",
         "produto_ids": sorted(selected) if selected is not None else None,
+        "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
         "items": [_serialize_company(c, today=today) for c in companies],
     }

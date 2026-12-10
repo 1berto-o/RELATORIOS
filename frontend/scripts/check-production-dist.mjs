@@ -11,6 +11,14 @@ if (!fs.existsSync(indexPath)) {
   process.exit(1);
 }
 
+const redirectsPath = path.join(dist, "_redirects");
+if (fs.existsSync(redirectsPath)) {
+  console.error(
+    "predeploy:check FAILED: dist/_redirects presente. Remova-o — conflita com not_found_handling SPA do Worker e causa loop de redirect.",
+  );
+  process.exit(1);
+}
+
 const html = fs.readFileSync(indexPath, "utf8");
 if (html.includes("/src/main.tsx") || html.includes('src="/src/')) {
   console.error(

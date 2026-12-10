@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchEmpresas,
   fetchFuncionarios,
+  fetchGrupos,
   fetchProdutos,
   fetchStatus,
   importExcel,
@@ -10,6 +11,7 @@ import {
   type AtendimentoPrazo,
   type EmpresaCard,
   type Funcionario,
+  type GrupoServico,
   type Produto,
 } from "./api";
 import {
@@ -114,6 +116,12 @@ function AttendanceBlock({
             <span className="meta-value">{a.produto_nacional}</span>
           </div>
         ) : null}
+        {a.titulo ? (
+          <div>
+            <span className="meta-label">Título</span>
+            <span className="meta-value">{a.titulo}</span>
+          </div>
+        ) : null}
       </div>
 
       <div className="prazo-row">
@@ -150,26 +158,32 @@ function AttendanceBlock({
   );
 }
 
-function ProductFilter({
-  products,
+function MultiFilter<T extends { id: string; nome: string; atendimentos_count: number }>({
+  label,
+  items,
   selectedIds,
   onChange,
   disabled,
+  emptySearchLabel,
+  searchPlaceholder,
 }: {
-  products: Produto[];
+  label: string;
+  items: T[];
   selectedIds: string[];
   onChange: (ids: string[]) => void;
   disabled?: boolean;
+  emptySearchLabel: string;
+  searchPlaceholder: string;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const allSelected = products.length > 0 && selectedIds.length === products.length;
-  const visibleProducts = useMemo(
-    () => filterProductsByQuery(products, search),
-    [products, search]
+  const allSelected = items.length > 0 && selectedIds.length === items.length;
+  const visibleItems = useMemo(
+    () => filterProductsByQuery(items, search),
+    [items, search]
   );
 
   useEffect(() => {
@@ -182,17 +196,16 @@ function ProductFilter({
 
   useEffect(() => {
     if (open) {
-      // Mantém o campo acessível ao abrir; não limpa a pesquisa entre aberturas.
       requestAnimationFrame(() => searchRef.current?.focus());
     }
   }, [open]);
 
-  const label =
+  const valueLabel =
     selectedIds.length === 0
-      ? "Nenhum produto"
-      : selectedIds.length === products.length
-        ? "Todos os produtos"
-        : `${selectedIds.length} produto${selectedIds.length === 1 ? "" : "s"}`;
+      ? `Nenhum ${label.toLowerCase()}`
+      : selectedIds.length === items.length
+        ? `Todos os ${label.toLowerCase()}`
+        : `${selectedIds.length} ${label.toLowerCase()}${selectedIds.length === 1 ? "" : "s"}`;
 
   function toggle(id: string) {
     if (selectedSet.has(id)) onChange(selectedIds.filter((x) => x !== id));
@@ -204,13 +217,13 @@ function ProductFilter({
       <button
         type="button"
         className="product-filter-trigger"
-        disabled={disabled || products.length === 0}
+        disabled={disabled || items.length === 0}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="product-filter-label">Produtos</span>
-        <span className="product-filter-value">{label}</span>
+        <span className="product-filter-label">{label}</span>
+        <span className="product-filter-value">{valueLabel}</span>
       </button>
       {open ? (
         <div className="product-filter-panel" role="listbox" aria-multiselectable="true">
@@ -219,10 +232,10 @@ function ProductFilter({
               ref={searchRef}
               type="search"
               className="product-filter-search-input"
-              placeholder="Pesquisar projeto ou produto..."
+              placeholder={searchPlaceholder}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              aria-label="Pesquisar projeto ou produto"
+              aria-label={searchPlaceholder}
               autoComplete="off"
             />
           </div>
@@ -230,7 +243,7 @@ function ProductFilter({
             <button
               type="button"
               className="linkish"
-              onClick={() => onChange(products.map((p) => p.id))}
+              onClick={() => onChange(items.map((p) => p.id))}
               disabled={allSelected}
             >
               Selecionar todos
@@ -245,10 +258,10 @@ function ProductFilter({
             </button>
           </div>
           <ul className="product-filter-list">
-            {visibleProducts.length === 0 ? (
-              <li className="product-filter-empty">Nenhum produto encontrado para esta pesquisa.</li>
+            {visibleItems.length === 0 ? (
+              <li className="product-filter-empty">{emptySearchLabel}</li>
             ) : (
-              visibleProducts.map((p) => {
+              visibleItems.map((p) => {
                 const checked = selectedSet.has(p.id);
                 return (
                   <li key={p.id}>
@@ -259,7 +272,6 @@ function ProductFilter({
                         <span className="product-option-count">
                           {p.atendimentos_count}{" "}
                           {p.atendimentos_count === 1 ? "atendimento" : "atendimentos"}
-                          {p.isativo === false ? " · inativo" : ""}
                         </span>
                       </span>
                     </label>
@@ -283,8 +295,10 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([]);
   const [products, setProducts] = useState<Produto[]>([]);
+  const [groups, setGroups] = useState<GrupoServico[]>([]);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
-  const [productsReady, setProductsReady] = useState(false);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [filtersReady, setFiltersReady] = useState(false);
   const [selectedFunc, setSelectedFunc] = useState<Funcionario | null>(null);
   const [empresas, setEmpresas] = useState<EmpresaCard[]>([]);
   const [todayIso, setTodayIso] = useState(() => todaySaoPauloIso());
@@ -308,37 +322,58 @@ export default function App() {
     };
   }, []);
 
-  const loadCatalog = useCallback(async (preferDefaults = false) => {
-    const data = await fetchProdutos();
-    setProducts(data.items);
-    setProductsReady(true);
+  const loadFilters = useCallback(async (preferDefaults = false) => {
+    const [prodData, groupData] = await Promise.all([fetchProdutos(), fetchGrupos()]);
+    setProducts(prodData.items);
+    setGroups(groupData.items);
+    setFiltersReady(true);
+
     if (!selectionBootstrapped.current || preferDefaults) {
-      const initial =
-        data.default_selected_ids.length > 0
-          ? data.default_selected_ids
-          : data.items.map((p) => p.id);
-      setSelectedProductIds(initial);
+      const productInitial =
+        prodData.default_selected_ids.length > 0
+          ? prodData.default_selected_ids
+          : prodData.items.map((p) => p.id);
+      const groupInitial =
+        groupData.default_selected_ids.length > 0
+          ? groupData.default_selected_ids
+          : groupData.items.map((g) => g.id);
+      setSelectedProductIds(productInitial);
+      setSelectedGroupIds(groupInitial);
       selectionBootstrapped.current = true;
-    } else {
-      setSelectedProductIds((prev) => {
-        const known = new Set(data.items.map((p) => p.id));
-        const kept = prev.filter((id) => known.has(id));
-        if (kept.length > 0) return kept;
-        return data.default_selected_ids.length > 0
-          ? data.default_selected_ids
-          : data.items.map((p) => p.id);
-      });
+      return { prodData, groupData, productInitial, groupInitial };
     }
-    return data;
+
+    setSelectedProductIds((prev) => {
+      const known = new Set(prodData.items.map((p) => p.id));
+      const kept = prev.filter((id) => known.has(id));
+      if (kept.length > 0) return kept;
+      return prodData.default_selected_ids.length > 0
+        ? prodData.default_selected_ids
+        : prodData.items.map((p) => p.id);
+    });
+    setSelectedGroupIds((prev) => {
+      const known = new Set(groupData.items.map((g) => g.id));
+      const kept = prev.filter((id) => known.has(id));
+      if (kept.length > 0) return kept;
+      return groupData.default_selected_ids.length > 0
+        ? groupData.default_selected_ids
+        : groupData.items.map((g) => g.id);
+    });
+    return { prodData, groupData, productInitial: null, groupInitial: null };
   }, []);
 
   const refreshFuncionarios = useCallback(
-    async (q?: string, productIds?: string[]) => {
+    async (q?: string, productIds?: string[], groupIds?: string[]) => {
       setBusy(true);
       setError(null);
       try {
-        const ids = productIds ?? selectedProductIds;
-        const data = await fetchFuncionarios(q, productsReady ? ids : undefined);
+        const pIds = productIds ?? selectedProductIds;
+        const gIds = groupIds ?? selectedGroupIds;
+        const data = await fetchFuncionarios(
+          q,
+          filtersReady ? pIds : undefined,
+          filtersReady ? gIds : undefined
+        );
         setLoaded(data.loaded);
         setSourceKind(data.source_kind ?? null);
         setSyncedAt(data.synced_at ?? null);
@@ -349,7 +384,7 @@ export default function App() {
         setBusy(false);
       }
     },
-    [productsReady, selectedProductIds]
+    [filtersReady, selectedProductIds, selectedGroupIds]
   );
 
   const refreshStatus = useCallback(async () => {
@@ -368,16 +403,16 @@ export default function App() {
     void (async () => {
       await refreshStatus();
       try {
-        const catalog = await loadCatalog(true);
-        if (catalog.loaded) {
-          const ids =
-            catalog.default_selected_ids.length > 0
-              ? catalog.default_selected_ids
-              : catalog.items.map((p) => p.id);
-          await refreshFuncionarios(undefined, ids);
+        const boot = await loadFilters(true);
+        if (boot.prodData.loaded) {
+          await refreshFuncionarios(
+            undefined,
+            boot.productInitial ?? undefined,
+            boot.groupInitial ?? undefined
+          );
         }
       } catch {
-        await refreshFuncionarios(undefined, undefined);
+        await refreshFuncionarios(undefined, undefined, undefined);
       }
     })();
     // bootstrap único
@@ -385,20 +420,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!productsReady || !loaded) return;
+    if (!filtersReady || !loaded) return;
     const t = window.setTimeout(() => {
-      void refreshFuncionarios(query.trim() || undefined, selectedProductIds);
+      void refreshFuncionarios(query.trim() || undefined, selectedProductIds, selectedGroupIds);
     }, 220);
     return () => window.clearTimeout(t);
-  }, [query, selectedProductIds, productsReady, loaded, refreshFuncionarios]);
+  }, [query, selectedProductIds, selectedGroupIds, filtersReady, loaded, refreshFuncionarios]);
 
   useEffect(() => {
-    if (screen !== "empresas" || !selectedFunc || !productsReady) return;
+    if (screen !== "empresas" || !selectedFunc || !filtersReady) return;
     let cancelled = false;
     void (async () => {
       setBusy(true);
       try {
-        const data = await fetchEmpresas(selectedFunc.id, selectedProductIds);
+        const data = await fetchEmpresas(selectedFunc.id, selectedProductIds, selectedGroupIds);
         if (!cancelled) {
           setEmpresas(data.items);
           setTodayIso(todaySaoPauloIso());
@@ -414,7 +449,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [screen, selectedFunc, selectedProductIds, productsReady]);
+  }, [screen, selectedFunc, selectedProductIds, selectedGroupIds, filtersReady]);
 
   async function onPickFile(file: File | undefined) {
     if (!file) return;
@@ -446,14 +481,12 @@ export default function App() {
       setEmpresas([]);
       setQuery("");
       selectionBootstrapped.current = false;
-      const catalog = await loadCatalog(true);
-      const ids =
-        catalog.default_selected_ids.length > 0
-          ? catalog.default_selected_ids
-          : catalog.items.map((p) => p.id);
-      setSelectedProductIds(ids);
-      selectionBootstrapped.current = true;
-      await refreshFuncionarios(undefined, ids);
+      const boot = await loadFilters(true);
+      await refreshFuncionarios(
+        undefined,
+        boot.productInitial ?? undefined,
+        boot.groupInitial ?? undefined
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro na importação.");
     } finally {
@@ -490,14 +523,12 @@ export default function App() {
       setEmpresas([]);
       setQuery("");
       selectionBootstrapped.current = false;
-      const catalog = await loadCatalog(true);
-      const ids =
-        catalog.default_selected_ids.length > 0
-          ? catalog.default_selected_ids
-          : catalog.items.map((p) => p.id);
-      setSelectedProductIds(ids);
-      selectionBootstrapped.current = true;
-      await refreshFuncionarios(undefined, ids);
+      const boot = await loadFilters(true);
+      await refreshFuncionarios(
+        undefined,
+        boot.productInitial ?? undefined,
+        boot.groupInitial ?? undefined
+      );
       await refreshStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro na sincronização SGT.");
@@ -512,7 +543,7 @@ export default function App() {
     setError(null);
     setSelectedFunc(f);
     try {
-      const data = await fetchEmpresas(f.id, selectedProductIds);
+      const data = await fetchEmpresas(f.id, selectedProductIds, selectedGroupIds);
       setEmpresas(data.items);
       setTodayIso(todaySaoPauloIso());
       setScreen("empresas");
@@ -533,6 +564,9 @@ export default function App() {
   const syncedLabel = formatSyncedAt(syncedAt);
   const sourceLabel =
     sourceKind === "sgt" ? "SGT" : sourceKind === "excel" ? "Excel" : null;
+  const activeGroupNames = groups
+    .filter((g) => selectedGroupIds.includes(g.id))
+    .map((g) => g.nome);
   const activeProductNames = products
     .filter((p) => selectedProductIds.includes(p.id))
     .map((p) => p.nome);
@@ -596,7 +630,8 @@ export default function App() {
                 <h1>Responsáveis estimados</h1>
                 <p className="context-note">
                   Lista principal por responsável estimado (último lançamento de horas). Outros
-                  colaboradores que registraram horas aparecem nos atendimentos.
+                  colaboradores que registraram horas aparecem nos atendimentos. Os grupos de
+                  serviços são o filtro principal; produtos refinam por interseção.
                 </p>
               </>
             ) : null}
@@ -617,20 +652,43 @@ export default function App() {
         {error ? <div className="banner err">{error}</div> : null}
         {busy && !importing && !syncing ? <div className="banner info">Carregando…</div> : null}
 
-        {loaded && products.length > 0 ? (
+        {loaded && groups.length > 0 ? (
           <div className="filter-bar">
-            <ProductFilter
-              products={products}
-              selectedIds={selectedProductIds}
-              onChange={setSelectedProductIds}
-              disabled={importing || syncing}
-            />
+            <div className="filter-controls">
+              <MultiFilter
+                label="Grupos"
+                items={groups}
+                selectedIds={selectedGroupIds}
+                onChange={setSelectedGroupIds}
+                disabled={importing || syncing}
+                emptySearchLabel="Nenhum grupo encontrado para esta pesquisa."
+                searchPlaceholder="Pesquisar grupo de serviço..."
+              />
+              {products.length > 0 ? (
+                <MultiFilter
+                  label="Produtos"
+                  items={products}
+                  selectedIds={selectedProductIds}
+                  onChange={setSelectedProductIds}
+                  disabled={importing || syncing}
+                  emptySearchLabel="Nenhum produto encontrado para esta pesquisa."
+                  searchPlaceholder="Pesquisar projeto ou produto..."
+                />
+              ) : null}
+            </div>
             <p className="filter-summary" aria-live="polite">
-              {selectedProductIds.length === 0
-                ? "Nenhum produto selecionado — nenhum atendimento será exibido."
-                : selectedProductIds.length === products.length
-                  ? "Filtro: todos os produtos disponíveis."
-                  : `Filtro ativo: ${activeProductNames.join(" · ")}`}
+              {selectedGroupIds.length === 0
+                ? "Nenhum grupo selecionado — nenhum atendimento será exibido."
+                : selectedProductIds.length === 0
+                  ? "Nenhum produto selecionado — nenhum atendimento será exibido."
+                  : [
+                      selectedGroupIds.length === groups.length
+                        ? "Grupos: todos."
+                        : `Grupos: ${activeGroupNames.join(" · ")}.`,
+                      selectedProductIds.length === products.length
+                        ? "Produtos: todos (complementar)."
+                        : `Produtos: ${activeProductNames.join(" · ")} (interseção).`,
+                    ].join(" ")}
             </p>
           </div>
         ) : null}
@@ -666,9 +724,11 @@ export default function App() {
                 {funcionarios.length === 0 ? (
                   <div className="empty">
                     <p>
-                      {selectedProductIds.length === 0
-                        ? "Selecione ao menos um produto para ver responsáveis."
-                        : "Nenhum funcionário encontrado com atendimentos Aceito/Em execução nos produtos selecionados."}
+                      {selectedGroupIds.length === 0
+                        ? "Selecione ao menos um grupo de serviço para ver responsáveis."
+                        : selectedProductIds.length === 0
+                          ? "Selecione ao menos um produto para ver responsáveis."
+                          : "Nenhum funcionário encontrado com atendimentos Aceito/Em execução nos filtros selecionados."}
                     </p>
                   </div>
                 ) : (
@@ -704,9 +764,11 @@ export default function App() {
             {empresas.length === 0 ? (
               <div className="empty">
                 <p>
-                  {selectedProductIds.length === 0
-                    ? "Selecione ao menos um produto para ver empresas e atendimentos."
-                    : "Este funcionário não possui empresas com atendimento Aceito/Em execução nos produtos selecionados."}
+                  {selectedGroupIds.length === 0
+                    ? "Selecione ao menos um grupo de serviço para ver empresas e atendimentos."
+                    : selectedProductIds.length === 0
+                      ? "Selecione ao menos um produto para ver empresas e atendimentos."
+                      : "Este funcionário não possui empresas com atendimento Aceito/Em execução nos filtros selecionados."}
                 </p>
               </div>
             ) : (

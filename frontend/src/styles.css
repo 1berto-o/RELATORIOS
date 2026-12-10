@@ -233,6 +233,13 @@ input {
   margin-bottom: 0.35rem;
 }
 
+.filter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  align-items: flex-start;
+}
+
 .product-filter {
   position: relative;
   width: fit-content;

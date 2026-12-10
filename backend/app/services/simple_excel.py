@@ -160,6 +160,12 @@ def _load_from_handle(handle: BinaryIO, filename: str) -> AppState:
         company_name = nome_emp or f"Empresa {doc[-4:] if doc and len(doc) >= 4 else '—'}"
         porte = _porte(row)
         shared = len(nomes) > 1
+        titulo = None
+        for col in ("TÍTULO", "TITULO", "Título", "Titulo"):
+            if col in atd.columns:
+                titulo = _text(row.get(col))
+                if titulo:
+                    break
         detail = AttendanceDetail(
             atendimento_id=atd_id,
             porte=porte,
@@ -170,6 +176,7 @@ def _load_from_handle(handle: BinaryIO, filename: str) -> AppState:
             status=STATUS_EM_EXECUCAO,
             produto_nacional=produto_nome,
             produto_id=produto_id,
+            titulo=titulo,
         )
 
         for nome in nomes:

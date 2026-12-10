@@ -32,6 +32,7 @@ class AttendanceDetail:
     status: str | None = None
     produto_nacional: str | None = None
     produto_id: str | None = None
+    titulo: str | None = None
     sem_consultor: bool = False
     shared: bool = False
     # Aproximação pelo lançamento mais recente (não é responsável oficial da API).
@@ -97,6 +98,10 @@ def product_ids_in_catalog(state: AppState) -> set[str]:
     return {p.id for p in state.products}
 
 
+def products_by_id_map(state: AppState) -> dict[str, ProductInfo]:
+    return {p.id: p for p in state.products}
+
+
 def filter_companies_by_products(
     companies: list[CompanyCard],
     selected_ids: set[str] | None,
@@ -105,39 +110,45 @@ def filter_companies_by_products(
 
     selected_ids=None → sem filtro; set() → nenhum.
     """
-    if selected_ids is None:
-        return companies
-    result: list[CompanyCard] = []
-    for company in companies:
-        atendimentos = [
-            a
-            for a in company.atendimentos
-            if a.produto_id is not None and a.produto_id in selected_ids
-        ]
-        if not atendimentos:
-            continue
-        result.append(
-            CompanyCard(
-                company_key=company.company_key,
-                nome=company.nome,
-                porte=company.porte,
-                shared=company.shared,
-                atendimentos=list(atendimentos),
-                cnpj=company.cnpj,
-                cliente_id=company.cliente_id,
-            )
-        )
-    return result
+    from app.services.service_groups import filter_companies_by_groups_and_products
+
+    return filter_companies_by_groups_and_products(
+        companies,
+        selected_group_ids=None,
+        selected_product_ids=selected_ids,
+        products_by_id=None,
+    )
+
+
+def filter_companies_for_view(
+    companies: list[CompanyCard],
+    *,
+    selected_group_ids: set[str] | None,
+    selected_product_ids: set[str] | None,
+    products_by_id: dict[str, ProductInfo] | None = None,
+) -> list[CompanyCard]:
+    from app.services.service_groups import filter_companies_by_groups_and_products
+
+    return filter_companies_by_groups_and_products(
+        companies,
+        selected_group_ids=selected_group_ids,
+        selected_product_ids=selected_product_ids,
+        products_by_id=products_by_id,
+    )
 
 
 def count_companies_for_employee(
     state: AppState,
     employee_id: str,
     selected_ids: set[str] | None,
+    *,
+    selected_group_ids: set[str] | None = None,
 ) -> int:
     return len(
-        filter_companies_by_products(
+        filter_companies_for_view(
             state.companies_by_employee.get(employee_id, []),
-            selected_ids,
+            selected_group_ids=selected_group_ids,
+            selected_product_ids=selected_ids,
+            products_by_id=products_by_id_map(state),
         )
     )

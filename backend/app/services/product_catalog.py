@@ -44,6 +44,7 @@ class ProductInfo:
     isativo: bool | None = None
     isbasenacional: bool | None = None
     codigodn: str | None = None
+    categoria: str | None = None
     atendimentos_count: int = 0
     source: str = "sgt"  # sgt | excel | attendance
 
@@ -97,12 +98,19 @@ def parse_produto_nacional_row(row: dict[str, Any]) -> ProductInfo | None:
         return None
 
     codigodn = row.get("codigodn")
+    categoria = None
+    cat_obj = row.get("produtocategoria")
+    if isinstance(cat_obj, dict):
+        raw_cat = cat_obj.get("descricao") or cat_obj.get("nome")
+        if raw_cat is not None and str(raw_cat).strip():
+            categoria = re.sub(r"\s+", " ", str(raw_cat).strip())
     return ProductInfo(
         id=pid,
         nome=nome,
         isativo=_bool(row.get("isativo")),
         isbasenacional=_bool(row.get("isbasenacional")),
         codigodn=str(codigodn).strip() if codigodn is not None and str(codigodn).strip() else None,
+        categoria=categoria,
         source="sgt",
     )
 
