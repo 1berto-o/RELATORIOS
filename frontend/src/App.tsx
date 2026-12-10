@@ -366,72 +366,77 @@ export default function App() {
     };
   }, []);
 
-  const productsForGroups = useCallback((groupIds: string[], catalog: Produto[], groupCatalog: GrupoServico[]) => {
+  /** IDs de projeto com atendimento nos grupos — nunca expande para o catálogo inteiro. */
+  const productsForGroups = useCallback((groupIds: string[], groupCatalog: GrupoServico[]) => {
     const selected = new Set(groupIds);
     const fromGroups = new Set<string>();
     for (const g of groupCatalog) {
       if (!selected.has(g.id)) continue;
       for (const p of g.produtos ?? []) fromGroups.add(p.id);
     }
-    if (fromGroups.size > 0) {
-      return catalog.filter((p) => fromGroups.has(p.id)).map((p) => p.id);
-    }
-    // Fallback: associação declarada no próprio produto.
-    const byLabel = catalog
-      .filter((p) => (p.grupos ?? []).some((g) => selected.has(g.id)))
-      .map((p) => p.id);
-    return byLabel.length > 0 ? byLabel : catalog.map((p) => p.id);
+    return [...fromGroups];
   }, []);
 
   const loadFilters = useCallback(async (preferDefaults = false) => {
-    const [prodData, groupData] = await Promise.all([fetchProdutos(), fetchGrupos()]);
-    setProducts(prodData.items);
+    const groupData = await fetchGrupos();
     setGroups(groupData.items);
     setUnclassifiedCount(groupData.atendimentos_nao_classificados ?? 0);
+
+    const resetSelection = !selectionBootstrapped.current || preferDefaults;
+    const scopeGroups = resetSelection
+      ? groupData.default_selected_ids.length > 0
+        ? groupData.default_selected_ids
+        : groupData.items.map((g) => g.id)
+      : selectedGroupIds.filter((id) => groupData.items.some((g) => g.id === id));
+    const resolvedGroups =
+      scopeGroups.length > 0
+        ? scopeGroups
+        : groupData.default_selected_ids.length > 0
+          ? groupData.default_selected_ids
+          : groupData.items.map((g) => g.id);
+
+    // Contagens no mesmo escopo elegível da listagem (união dos grupos).
+    const prodData = await fetchProdutos(resolvedGroups);
+    setProducts(prodData.items);
     setFiltersReady(true);
 
-    if (!selectionBootstrapped.current || preferDefaults) {
-      const groupInitial =
-        groupData.default_selected_ids.length > 0
-          ? groupData.default_selected_ids
-          : groupData.items.map((g) => g.id);
-      // Projetos iniciais = todos com atendimento nos grupos selecionados (visão gerencial).
-      const productInitial = productsForGroups(groupInitial, prodData.items, groupData.items);
+    const productInitial = productsForGroups(resolvedGroups, groupData.items);
+    if (resetSelection) {
+      setSelectedGroupIds(resolvedGroups);
       setSelectedProductIds(productInitial);
-      setSelectedGroupIds(groupInitial);
       selectionBootstrapped.current = true;
-      return { prodData, groupData, productInitial, groupInitial };
+    } else {
+      setSelectedGroupIds(resolvedGroups);
+      setSelectedProductIds((prev) => {
+        const allowed = new Set(productInitial);
+        const kept = prev.filter((id) => allowed.has(id));
+        return kept.length > 0 ? kept : productInitial;
+      });
     }
-
-    setSelectedGroupIds((prev) => {
-      const known = new Set(groupData.items.map((g) => g.id));
-      const kept = prev.filter((id) => known.has(id));
-      if (kept.length > 0) return kept;
-      return groupData.default_selected_ids.length > 0
-        ? groupData.default_selected_ids
-        : groupData.items.map((g) => g.id);
-    });
-    setSelectedProductIds((prev) => {
-      const known = new Set(prodData.items.map((p) => p.id));
-      const kept = prev.filter((id) => known.has(id));
-      if (kept.length > 0) return kept;
-      const groupIds =
-        groupData.default_selected_ids.length > 0
-          ? groupData.default_selected_ids
-          : groupData.items.map((g) => g.id);
-      return productsForGroups(groupIds, prodData.items, groupData.items);
-    });
-    return { prodData, groupData, productInitial: null, groupInitial: null };
-  }, [productsForGroups]);
+    return {
+      prodData,
+      groupData,
+      productInitial,
+      groupInitial: resolvedGroups,
+    };
+  }, [productsForGroups, selectedGroupIds]);
 
   const refreshFuncionarios = useCallback(
     async (q?: string, productIds?: string[] | null, groupIds?: string[] | null) => {
       setBusy(true);
       setError(null);
       try {
-        // Args explícitos sempre vencem; senão usa a seleção atual do navegador.
-        const pIds = productIds !== undefined ? productIds : selectedProductIds;
+        // Args explícitos sempre vencem; senão usa só IDs coerentes com o escopo.
         const gIds = groupIds !== undefined ? groupIds : selectedGroupIds;
+        const rawProducts = productIds !== undefined ? productIds : selectedProductIds;
+        const allowed =
+          productIds !== undefined
+            ? null
+            : new Set(productsForGroups(gIds ?? selectedGroupIds, groups));
+        const pIds =
+          allowed == null
+            ? rawProducts
+            : (rawProducts ?? []).filter((id) => allowed.has(id));
         const data = await fetchFuncionarios(q, pIds, gIds);
         setLoaded(data.loaded);
         setSourceKind(data.source_kind ?? null);
@@ -443,7 +448,7 @@ export default function App() {
         setBusy(false);
       }
     },
-    [selectedProductIds, selectedGroupIds]
+    [selectedProductIds, selectedGroupIds, groups, productsForGroups]
   );
 
   const refreshStatus = useCallback(async () => {
@@ -457,6 +462,46 @@ export default function App() {
       /* ignore */
     }
   }, []);
+
+  const selectedGroupIdSet = useMemo(() => new Set(selectedGroupIds), [selectedGroupIds]);
+  const selectedProductIdSet = useMemo(() => new Set(selectedProductIds), [selectedProductIds]);
+  const activeGroups = useMemo(
+    () => groups.filter((g) => selectedGroupIdSet.has(g.id)),
+    [groups, selectedGroupIdSet]
+  );
+  /**
+   * `products` vem de /produtos?grupo=… com contagens do escopo elegível.
+   * Fallback: une chips dos grupos ativos se o catálogo escopado ainda não chegou.
+   */
+  const productsInScope = useMemo(() => {
+    if (products.length > 0) return products;
+    const byId = new Map<string, Produto>();
+    for (const g of activeGroups) {
+      for (const p of g.produtos ?? []) {
+        byId.set(p.id, {
+          id: p.id,
+          nome: p.nome,
+          atendimentos_count: p.atendimentos_count,
+          multi_grupo: p.multi_grupo,
+          grupos: (p.grupo_ids ?? [])
+            .map((gid) => {
+              const gg = groups.find((x) => x.id === gid);
+              return gg ? { id: gg.id, nome: gg.nome } : null;
+            })
+            .filter((x): x is { id: string; nome: string } => Boolean(x)),
+        });
+      }
+    }
+    return [...byId.values()];
+  }, [products, activeGroups, groups]);
+  const scopedProductIds = useMemo(
+    () => selectedProductIds.filter((id) => productsInScope.some((p) => p.id === id)),
+    [selectedProductIds, productsInScope]
+  );
+  const incompatibleProjectSelection =
+    selectedProductIds.length > 0 &&
+    scopedProductIds.length === 0 &&
+    productsInScope.length > 0;
 
   useEffect(() => {
     void (async () => {
@@ -480,11 +525,25 @@ export default function App() {
 
   useEffect(() => {
     if (!filtersReady || !loaded) return;
+    if (incompatibleProjectSelection) {
+      // Repara seleção inválida (projeto fora dos grupos) em vez de listar vazio com contagem positiva.
+      setSelectedProductIds(productsInScope.map((p) => p.id));
+      return;
+    }
     const t = window.setTimeout(() => {
-      void refreshFuncionarios(query.trim() || undefined, selectedProductIds, selectedGroupIds);
+      void refreshFuncionarios(query.trim() || undefined, scopedProductIds, selectedGroupIds);
     }, 220);
     return () => window.clearTimeout(t);
-  }, [query, selectedProductIds, selectedGroupIds, filtersReady, loaded, refreshFuncionarios]);
+  }, [
+    query,
+    scopedProductIds,
+    selectedGroupIds,
+    filtersReady,
+    loaded,
+    refreshFuncionarios,
+    incompatibleProjectSelection,
+    productsInScope,
+  ]);
 
   useEffect(() => {
     if (screen !== "empresas" || !selectedFunc || !filtersReady) return;
@@ -492,7 +551,7 @@ export default function App() {
     void (async () => {
       setBusy(true);
       try {
-        const data = await fetchEmpresas(selectedFunc.id, selectedProductIds, selectedGroupIds);
+        const data = await fetchEmpresas(selectedFunc.id, scopedProductIds, selectedGroupIds);
         if (!cancelled) {
           setEmpresas(data.items);
           setTodayIso(todaySaoPauloIso());
@@ -508,7 +567,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [screen, selectedFunc, selectedProductIds, selectedGroupIds, filtersReady]);
+  }, [screen, selectedFunc, scopedProductIds, selectedGroupIds, filtersReady]);
 
   async function onPickFile(file: File | undefined) {
     if (!file) return;
@@ -602,7 +661,7 @@ export default function App() {
     setError(null);
     setSelectedFunc(f);
     try {
-      const data = await fetchEmpresas(f.id, selectedProductIds, selectedGroupIds);
+      const data = await fetchEmpresas(f.id, scopedProductIds, selectedGroupIds);
       setEmpresas(data.items);
       setTodayIso(todaySaoPauloIso());
       setScreen("empresas");
@@ -623,16 +682,6 @@ export default function App() {
   const syncedLabel = formatSyncedAt(syncedAt);
   const sourceLabel =
     sourceKind === "sgt" ? "SGT" : sourceKind === "excel" ? "Excel" : null;
-  const selectedGroupIdSet = useMemo(() => new Set(selectedGroupIds), [selectedGroupIds]);
-  const selectedProductIdSet = useMemo(() => new Set(selectedProductIds), [selectedProductIds]);
-  const productsInScope = useMemo(() => {
-    const ids = new Set(productsForGroups(selectedGroupIds, products, groups));
-    return products.filter((p) => ids.has(p.id));
-  }, [selectedGroupIds, products, groups, productsForGroups]);
-  const activeGroups = useMemo(
-    () => groups.filter((g) => selectedGroupIdSet.has(g.id)),
-    [groups, selectedGroupIdSet]
-  );
   const activeGroupNames = activeGroups.map((g) => g.nome);
   const activeProductNames = productsInScope
     .filter((p) => selectedProductIdSet.has(p.id))
@@ -640,21 +689,35 @@ export default function App() {
   const selectedAttendanceEstimate = useMemo(
     () =>
       productsInScope
-        .filter((p) => selectedProductIdSet.has(p.id))
+        .filter((p) => scopedProductIds.includes(p.id))
         .reduce((sum, p) => sum + (p.atendimentos_count || 0), 0),
-    [productsInScope, selectedProductIdSet]
+    [productsInScope, scopedProductIds]
   );
 
-  function onGroupsChange(ids: string[]) {
+  async function onGroupsChange(ids: string[]) {
     setSelectedGroupIds(ids);
-    // Grupo é o eixo primário: ao mudar, recarrega os projetos do escopo (união).
-    setSelectedProductIds(productsForGroups(ids, products, groups));
+    // Recarrega projetos com contagens do mesmo conjunto elegível da listagem.
+    try {
+      const prodData = await fetchProdutos(ids);
+      setProducts(prodData.items);
+      const nextProducts =
+        prodData.items.length > 0
+          ? prodData.items.map((p) => p.id)
+          : productsForGroups(ids, groups);
+      setSelectedProductIds(nextProducts);
+    } catch {
+      setSelectedProductIds(productsForGroups(ids, groups));
+    }
   }
 
-  function toggleProjectChip(productId: string) {
-    setSelectedProductIds((prev) =>
-      prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
-    );
+  function onProjectsChange(ids: string[]) {
+    // MultiFilter opera só no escopo visível — substitui a seleção de projetos.
+    setSelectedProductIds(ids);
+  }
+
+  /** Clique no chip isola o projeto (alinha contagem do chip à listagem). */
+  function selectProjectChip(productId: string) {
+    setSelectedProductIds([productId]);
   }
 
   return (
@@ -755,10 +818,8 @@ export default function App() {
                 <MultiFilter
                   label="Projetos"
                   items={productsInScope}
-                  selectedIds={selectedProductIds.filter((id) =>
-                    productsInScope.some((p) => p.id === id)
-                  )}
-                  onChange={setSelectedProductIds}
+                  selectedIds={scopedProductIds}
+                  onChange={onProjectsChange}
                   disabled={importing || syncing}
                   emptySearchLabel="Nenhum projeto encontrado para esta pesquisa."
                   searchPlaceholder="Pesquisar projeto ou grupo..."
@@ -775,10 +836,10 @@ export default function App() {
                 {productsInScope.length === 1 ? "projeto no escopo" : "projetos no escopo"}
               </span>
               <span>
-                ~{selectedAttendanceEstimate}{" "}
+                {selectedAttendanceEstimate}{" "}
                 {selectedAttendanceEstimate === 1
-                  ? "atendimento selecionado"
-                  : "atendimentos selecionados"}
+                  ? "atendimento no filtro"
+                  : "atendimentos no filtro"}
               </span>
               {unclassifiedCount > 0 ? (
                 <span className="manager-strip-warn">
@@ -822,7 +883,7 @@ export default function App() {
                                   ? "Projeto associado a mais de um grupo oficial"
                                   : undefined
                               }
-                              onClick={() => toggleProjectChip(p.id)}
+                              onClick={() => selectProjectChip(p.id)}
                             >
                               <span className="project-chip-name">{p.nome}</span>
                               <span className="project-chip-count">{p.atendimentos_count}</span>
@@ -838,16 +899,19 @@ export default function App() {
             <p className="filter-summary" aria-live="polite">
               {selectedGroupIds.length === 0
                 ? "Nenhum grupo selecionado — nenhum atendimento será exibido."
-                : selectedProductIds.length === 0
-                  ? "Nenhum projeto selecionado — nenhum atendimento será exibido."
-                  : [
-                      selectedGroupIds.length === groups.length
-                        ? "Grupos: todos (união)."
-                        : `Grupos: ${activeGroupNames.join(" · ")} (união).`,
-                      selectedProductIds.length === productsInScope.length
-                        ? "Projetos: todos do escopo (interseção)."
-                        : `Projetos: ${activeProductNames.join(" · ")} (interseção).`,
-                    ].join(" ")}
+                : incompatibleProjectSelection
+                  ? "Ajuste de filtros: os projetos selecionados não pertencem aos grupos atuais."
+                  : scopedProductIds.length === 0
+                    ? "Nenhum projeto selecionado — nenhum atendimento será exibido."
+                    : [
+                        selectedGroupIds.length === groups.length
+                          ? "Grupos: todos (união)."
+                          : `Grupos: ${activeGroupNames.join(" · ")} (união).`,
+                        scopedProductIds.length === productsInScope.length
+                          ? "Projetos: todos do escopo (interseção)."
+                          : `Projetos: ${activeProductNames.join(" · ")} (interseção).`,
+                        `Listagem e contagens usam o mesmo conjunto elegível (${selectedAttendanceEstimate} atendimento${selectedAttendanceEstimate === 1 ? "" : "s"}).`,
+                      ].join(" ")}
             </p>
           </div>
         ) : null}
@@ -885,9 +949,11 @@ export default function App() {
                     <p>
                       {selectedGroupIds.length === 0
                         ? "Selecione ao menos um grupo de serviço para ver responsáveis."
-                        : selectedProductIds.length === 0
-                          ? "Selecione ao menos um produto para ver responsáveis."
-                          : "Nenhum funcionário encontrado com atendimentos Aceito/Em execução nos filtros selecionados."}
+                        : scopedProductIds.length === 0
+                          ? "Selecione ao menos um projeto do escopo dos grupos para ver responsáveis."
+                          : incompatibleProjectSelection
+                            ? "Os projetos selecionados não são compatíveis com os grupos atuais."
+                            : "Nenhum funcionário encontrado com atendimentos Aceito/Em execução nos filtros selecionados."}
                     </p>
                   </div>
                 ) : (
@@ -925,8 +991,8 @@ export default function App() {
                 <p>
                   {selectedGroupIds.length === 0
                     ? "Selecione ao menos um grupo de serviço para ver empresas e atendimentos."
-                    : selectedProductIds.length === 0
-                      ? "Selecione ao menos um produto para ver empresas e atendimentos."
+                    : scopedProductIds.length === 0
+                      ? "Selecione ao menos um projeto do escopo dos grupos para ver empresas e atendimentos."
                       : "Este funcionário não possui empresas com atendimento Aceito/Em execução nos filtros selecionados."}
                 </p>
               </div>

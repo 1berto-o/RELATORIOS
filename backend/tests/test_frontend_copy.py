@@ -32,3 +32,6 @@ def test_app_tsx_without_redundant_copy():
     assert "product-option-groups" in content
     assert "a.grupos" in content
     assert "nao_classificado" in content
+    assert "selectProjectChip" in content
+    assert "scopedProductIds" in content
+    assert "incompatibleProjectSelection" in content

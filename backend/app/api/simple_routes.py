@@ -15,11 +15,13 @@ from app.services.product_catalog import default_selected_ids
 from app.services.service_groups import (
     SERVICE_GROUPS,
     count_attendances_for_group,
+    count_eligible_attendances,
     count_unclassified_attendances,
     default_selected_group_ids,
     group_to_dict,
     groups_for_attendance,
     known_group_ids,
+    product_counts_for_scope,
     product_with_groups_dict,
     products_for_group,
 )
@@ -234,26 +236,35 @@ def list_produtos(
     Produtos com zero atendimentos permanecem no estado interno/classificação,
     mas não entram na listagem da UI. Cada item expõe o nome original do SGT e
     os grupos oficiais associados (podem ser vários). Query opcional `grupo`
-    restringe aos projetos com atendimentos nesses grupos (união).
+    restringe aos projetos com atendimentos nesses grupos (união) e define
+    `atendimentos_count` pelo mesmo conjunto elegível da listagem.
     """
     state = get_state()
     selected_groups = _parse_group_filter(grupo)
     products_by_id = products_by_id_map(state)
     visible = [p for p in state.products if p.atendimentos_count > 0]
+    scoped_counts: dict[str, int] | None = None
     if selected_groups is not None:
         if len(selected_groups) == 0:
             visible = []
+            scoped_counts = {}
         else:
-            allowed: set[str] = set()
-            for gid in selected_groups:
-                for item in products_for_group(
-                    gid,
-                    state.products,
-                    state.companies_by_employee,
-                    products_by_id=products_by_id,
-                ):
-                    allowed.add(str(item["id"]))
-            visible = [p for p in visible if p.id in allowed]
+            scoped_counts = product_counts_for_scope(
+                state.companies_by_employee,
+                selected_group_ids=selected_groups,
+                products_by_id=products_by_id,
+            )
+            visible = [p for p in visible if scoped_counts.get(p.id, 0) > 0]
+    items = []
+    for product in visible:
+        payload = product_with_groups_dict(product)
+        if scoped_counts is not None:
+            # Contagem no escopo dos grupos = listagem com os mesmos filtros.
+            payload["atendimentos_count"] = scoped_counts.get(product.id, 0)
+            payload["contagem_escopo"] = "grupos_selecionados"
+        else:
+            payload["contagem_escopo"] = "catalogo_elegivel"
+        items.append(payload)
     return {
         "loaded": bool(state.source_filename),
         "source_kind": state.source_kind,
@@ -261,7 +272,17 @@ def list_produtos(
         "source_endpoint_referencia": "/integracao-produto-nacional",
         "default_selected_ids": default_selected_ids(visible),
         "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
-        "items": [product_with_groups_dict(p) for p in visible],
+        "atendimentos_no_escopo": (
+            count_eligible_attendances(
+                state.companies_by_employee,
+                selected_group_ids=selected_groups,
+                selected_product_ids=None,
+                products_by_id=products_by_id,
+            )
+            if selected_groups is not None and state.source_filename
+            else None
+        ),
+        "items": items,
         **sync_status_payload(),
     }
 

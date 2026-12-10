@@ -158,6 +158,8 @@ export type ProdutosResp = {
   source?: string;
   source_endpoint_referencia?: string;
   default_selected_ids: string[];
+  grupo_ids?: string[] | null;
+  atendimentos_no_escopo?: number | null;
   items: Produto[];
 };
 
@@ -253,7 +255,8 @@ export type StatusResp = {
 
 export const fetchStatus = () => api<StatusResp>("/status");
 
-export const fetchProdutos = () => api<ProdutosResp>("/produtos");
+export const fetchProdutos = (groupIds?: string[] | null) =>
+  api<ProdutosResp>(withFilterQuery("/produtos", { groupIds }));
 
 export const fetchGrupos = () => api<GruposResp>("/grupos");
 

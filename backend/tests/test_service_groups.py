@@ -422,3 +422,113 @@ def test_status_reports_hierarchy_and_unclassified(client, tmp_path: Path):
     assert st["hierarquia"].startswith("grupo > projeto")
     assert st["atendimentos_nao_classificados"] >= 1
     assert st["produtos_com_atendimento"] >= 1
+
+
+def _list_attendance_ids(client, params: list[tuple[str, str]]) -> set[str]:
+    found: set[str] = set()
+    for f in client.get("/api/funcionarios", params=params).json()["items"]:
+        empresas = client.get(
+            f"/api/funcionarios/{f['id']}/empresas", params=params
+        ).json()["items"]
+        for e in empresas:
+            for a in e["atendimentos"]:
+                found.add(a["atendimento_id"])
+    return found
+
+
+def test_group_and_project_counts_match_listing(client, tmp_path: Path):
+    """Contagem do grupo/projeto = atendimentos retornados pelos mesmos filtros."""
+    rows = [
+        _row("BP1", MANUFATURA, "Ana Silva"),
+        _row("BP2", EFICIENCIA, "Ana Silva"),
+        _row("BP3", MANUFATURA, "Bruno Costa"),
+        _row("SF1", SMART, "Carla Dias"),
+        _row("EN1", ENSAIOS, "Ana Silva"),
+    ]
+    catalog = _import(client, tmp_path, rows)
+    mid = catalog[MANUFATURA]
+    eid = catalog[EFICIENCIA]
+
+    grupos = {g["id"]: g for g in client.get("/api/grupos").json()["items"]}
+    assert grupos["bp"]["atendimentos_count"] == 3
+    bp_products = {p["id"]: p for p in grupos["bp"]["produtos"]}
+    assert bp_products[mid]["atendimentos_count"] == 2
+    assert bp_products[eid]["atendimentos_count"] == 1
+
+    assert _list_attendance_ids(client, [("grupo", "bp")]) == {"BP1", "BP2", "BP3"}
+    assert _list_attendance_ids(client, [("grupo", "bp"), ("produto", mid)]) == {
+        "BP1",
+        "BP3",
+    }
+    assert _list_attendance_ids(client, [("grupo", "bp"), ("produto", eid)]) == {"BP2"}
+
+    # /produtos?grupo= usa a mesma contagem elegível da listagem.
+    scoped = {
+        p["id"]: p
+        for p in client.get("/api/produtos", params=[("grupo", "bp")]).json()["items"]
+    }
+    assert scoped[mid]["atendimentos_count"] == 2
+    assert scoped[eid]["atendimentos_count"] == 1
+    assert catalog[SMART] not in scoped
+
+    # Projeto multi-grupo: CPP e B+P contam o mesmo atendimento; união não duplica.
+    assert mid in {p["id"] for p in grupos["cpp"]["produtos"]}
+    union = _list_attendance_ids(
+        client, [("grupo", "bp"), ("grupo", "cpp"), ("produto", mid)]
+    )
+    assert union == {"BP1", "BP3"}
+
+    # Grupo vazio.
+    assert grupos["potencializee"]["atendimentos_count"] == 0
+    assert _list_attendance_ids(client, [("grupo", "potencializee")]) == set()
+
+    # Combinação incompatível grupo×produto → zero (não mascara contagem positiva).
+    assert (
+        _list_attendance_ids(client, [("grupo", "bp"), ("produto", catalog[SMART])])
+        == set()
+    )
+
+
+def test_eligible_helper_matches_filter_and_counts():
+    from app.services.service_groups import (
+        count_eligible_attendances,
+        filter_companies_by_groups_and_products,
+        product_counts_for_scope,
+    )
+
+    detail_bp = AttendanceDetail(
+        atendimento_id="A1",
+        porte="Micro",
+        data_execucao="2026-01-01",
+        produto_nacional=MANUFATURA,
+        produto_id="869",
+    )
+    detail_sf = AttendanceDetail(
+        atendimento_id="A2",
+        porte="Micro",
+        data_execucao="2026-01-01",
+        produto_nacional=SMART,
+        produto_id="874",
+    )
+    company = CompanyCard(
+        company_key="c1",
+        nome="Emp",
+        porte="Micro",
+        shared=False,
+        atendimentos=[detail_bp, detail_sf],
+    )
+    state = {"1": [company]}
+    assert count_eligible_attendances(state, selected_group_ids={"bp"}) == 1
+    assert product_counts_for_scope(state, selected_group_ids={"bp"}) == {"869": 1}
+    filtered = filter_companies_by_groups_and_products(
+        [company],
+        selected_group_ids={"bp"},
+        selected_product_ids={"869"},
+    )
+    assert [a.atendimento_id for a in filtered[0].atendimentos] == ["A1"]
+    assert (
+        count_eligible_attendances(
+            state, selected_group_ids={"bp"}, selected_product_ids={"869"}
+        )
+        == 1
+    )

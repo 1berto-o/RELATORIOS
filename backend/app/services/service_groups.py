@@ -435,6 +435,100 @@ def attendance_matches_any_group(
     return False
 
 
+def attendance_is_eligible(
+    attendance: AttendanceDetail,
+    *,
+    selected_group_ids: set[str] | None,
+    selected_product_ids: set[str] | None,
+    products_by_id: dict[str, ProductInfo] | None = None,
+) -> bool:
+    """Única regra de elegibilidade compartilhada por contagem e listagem.
+
+    - selected_* is None → sem filtro naquele eixo
+    - selected_* is empty set → nenhum atendimento elegível
+    - grupos: união (OR); produtos: interseção (AND) com o eixo de grupos
+    """
+    if selected_group_ids is not None and len(selected_group_ids) == 0:
+        return False
+    if selected_product_ids is not None and len(selected_product_ids) == 0:
+        return False
+    if selected_group_ids is not None:
+        if not attendance_matches_any_group(
+            attendance, selected_group_ids, products_by_id=products_by_id
+        ):
+            return False
+    if selected_product_ids is not None:
+        if attendance.produto_id is None or attendance.produto_id not in selected_product_ids:
+            return False
+    return True
+
+
+def iter_eligible_attendances(
+    companies_by_employee: dict[str, list[CompanyCard]],
+    *,
+    selected_group_ids: set[str] | None,
+    selected_product_ids: set[str] | None,
+    products_by_id: dict[str, ProductInfo] | None = None,
+) -> Iterable[AttendanceDetail]:
+    """Atendimentos únicos que a listagem exibiria com os mesmos filtros."""
+    if selected_group_ids is not None and len(selected_group_ids) == 0:
+        return
+    if selected_product_ids is not None and len(selected_product_ids) == 0:
+        return
+    seen: set[str] = set()
+    for attendance in iter_unique_attendances(companies_by_employee):
+        if attendance.atendimento_id in seen:
+            continue
+        if not attendance_is_eligible(
+            attendance,
+            selected_group_ids=selected_group_ids,
+            selected_product_ids=selected_product_ids,
+            products_by_id=products_by_id,
+        ):
+            continue
+        seen.add(attendance.atendimento_id)
+        yield attendance
+
+
+def count_eligible_attendances(
+    companies_by_employee: dict[str, list[CompanyCard]],
+    *,
+    selected_group_ids: set[str] | None,
+    selected_product_ids: set[str] | None = None,
+    products_by_id: dict[str, ProductInfo] | None = None,
+) -> int:
+    return sum(
+        1
+        for _ in iter_eligible_attendances(
+            companies_by_employee,
+            selected_group_ids=selected_group_ids,
+            selected_product_ids=selected_product_ids,
+            products_by_id=products_by_id,
+        )
+    )
+
+
+def product_counts_for_scope(
+    companies_by_employee: dict[str, list[CompanyCard]],
+    *,
+    selected_group_ids: set[str] | None,
+    products_by_id: dict[str, ProductInfo] | None = None,
+) -> dict[str, int]:
+    """Contagem por produto_id no mesmo conjunto elegível da listagem (sem filtro de produto)."""
+    counts: dict[str, int] = {}
+    for attendance in iter_eligible_attendances(
+        companies_by_employee,
+        selected_group_ids=selected_group_ids,
+        selected_product_ids=None,
+        products_by_id=products_by_id,
+    ):
+        pid = attendance.produto_id
+        if not pid:
+            continue
+        counts[pid] = counts.get(pid, 0) + 1
+    return counts
+
+
 def filter_companies_by_groups_and_products(
     companies: list[CompanyCard],
     *,
@@ -442,11 +536,7 @@ def filter_companies_by_groups_and_products(
     selected_product_ids: set[str] | None,
     products_by_id: dict[str, ProductInfo] | None = None,
 ) -> list[CompanyCard]:
-    """Aplica união de grupos e interseção com produtos.
-
-    None em um eixo = sem filtro nesse eixo.
-    set() vazio = nenhum atendimento (seleção explícita vazia).
-    """
+    """Aplica união de grupos e interseção com produtos (mesma regra de contagem)."""
     if selected_group_ids is not None and len(selected_group_ids) == 0:
         return []
     if selected_product_ids is not None and len(selected_product_ids) == 0:
@@ -459,14 +549,13 @@ def filter_companies_by_groups_and_products(
         for a in company.atendimentos:
             if a.atendimento_id in seen:
                 continue
-            if selected_group_ids is not None:
-                if not attendance_matches_any_group(
-                    a, selected_group_ids, products_by_id=products_by_id
-                ):
-                    continue
-            if selected_product_ids is not None:
-                if a.produto_id is None or a.produto_id not in selected_product_ids:
-                    continue
+            if not attendance_is_eligible(
+                a,
+                selected_group_ids=selected_group_ids,
+                selected_product_ids=selected_product_ids,
+                products_by_id=products_by_id,
+            ):
+                continue
             seen.add(a.atendimento_id)
             kept.append(a)
         if not kept:
@@ -491,19 +580,15 @@ def count_attendances_for_group(
     *,
     products_by_id: dict[str, ProductInfo] | None = None,
 ) -> int:
-    """Contagem única de atendimentos do grupo no estado sincronizado."""
-    group = GROUPS_BY_ID.get(group_id)
-    if not group:
+    """Contagem única de atendimentos do grupo (= listagem com só esse grupo)."""
+    if group_id not in GROUPS_BY_ID:
         return 0
-    seen: set[str] = set()
-    for companies in companies_by_employee.values():
-        for company in companies:
-            for a in company.atendimentos:
-                if a.atendimento_id in seen:
-                    continue
-                if attendance_matches_group(a, group, products_by_id=products_by_id):
-                    seen.add(a.atendimento_id)
-    return len(seen)
+    return count_eligible_attendances(
+        companies_by_employee,
+        selected_group_ids={group_id},
+        selected_product_ids=None,
+        products_by_id=products_by_id,
+    )
 
 
 def groups_for_product(product: ProductInfo) -> list[ServiceGroupDef]:
@@ -581,19 +666,16 @@ def products_for_group(
     products_by_id: dict[str, ProductInfo] | None = None,
     include_zero: bool = False,
 ) -> list[dict]:
-    """Projetos com atendimentos no grupo (contagem por critérios reais de atendimento)."""
+    """Projetos com atendimentos no grupo (mesma elegibilidade da listagem)."""
     group = GROUPS_BY_ID.get(group_id)
     if not group:
         return []
     by_id = products_by_id or {p.id: p for p in products}
-    counts: dict[str, int] = {}
-    for attendance in iter_unique_attendances(companies_by_employee):
-        if not attendance_matches_group(attendance, group, products_by_id=by_id):
-            continue
-        pid = attendance.produto_id
-        if not pid:
-            continue
-        counts[pid] = counts.get(pid, 0) + 1
+    counts = product_counts_for_scope(
+        companies_by_employee,
+        selected_group_ids={group_id},
+        products_by_id=by_id,
+    )
 
     catalog = {p.id: p for p in products}
     items: list[dict] = []
@@ -609,7 +691,6 @@ def products_for_group(
     for pid in candidate_ids:
         product = catalog.get(pid) or by_id.get(pid)
         if product is None:
-            # Atendimento com produto fora do catálogo visível: sintetiza entrada.
             items.append(
                 {
                     "id": pid,
