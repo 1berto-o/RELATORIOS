@@ -133,6 +133,11 @@ export type PrazoInfo = {
   motivo: string | null;
 };
 
+export type ProdutoGrupo = {
+  id: string;
+  nome: string;
+};
+
 export type Produto = {
   id: string;
   nome: string;
@@ -142,6 +147,8 @@ export type Produto = {
   categoria?: string | null;
   atendimentos_count: number;
   source?: string;
+  /** Grupos oficiais associados; o nome do projeto permanece em `nome`. */
+  grupos?: ProdutoGrupo[];
 };
 
 export type ProdutosResp = {

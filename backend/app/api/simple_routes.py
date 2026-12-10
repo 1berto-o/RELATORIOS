@@ -11,13 +11,14 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 
 from app.core.config import Settings, get_settings
 from app.services.deadline import compute_deadline, today_sao_paulo
-from app.services.product_catalog import default_selected_ids, product_to_dict
+from app.services.product_catalog import default_selected_ids
 from app.services.service_groups import (
     SERVICE_GROUPS,
     count_attendances_for_group,
     default_selected_group_ids,
     group_to_dict,
     known_group_ids,
+    product_with_groups_dict,
 )
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
 from app.services.sgt_sync import sync_from_sgt
@@ -192,15 +193,21 @@ def status(settings: Settings = Depends(get_settings)) -> dict:
 
 @router.get("/produtos")
 def list_produtos() -> dict:
-    """Catálogo de produtos carregado na sincronização/importação."""
+    """Catálogo de produtos com pelo menos um atendimento elegível.
+
+    Produtos com zero atendimentos permanecem no estado interno/classificação,
+    mas não entram na listagem da UI. Cada item expõe o nome original do SGT e
+    os grupos oficiais associados (podem ser vários).
+    """
     state = get_state()
+    visible = [p for p in state.products if p.atendimentos_count > 0]
     return {
         "loaded": bool(state.source_filename),
         "source_kind": state.source_kind,
         "source": "integracao-produto-nacional" if state.source_kind == "sgt" else "planilha",
         "source_endpoint_referencia": "/integracao-produto-nacional",
-        "default_selected_ids": default_selected_ids(state.products),
-        "items": [product_to_dict(p) for p in state.products],
+        "default_selected_ids": default_selected_ids(visible),
+        "items": [product_with_groups_dict(p) for p in visible],
         **sync_status_payload(),
     }
 
@@ -281,13 +288,14 @@ async def import_excel(
     finally:
         _import_lock.release()
 
+    visible_products = [p for p in state.products if p.atendimentos_count > 0]
     return {
         "ok": True,
         "message": "Importação concluída. Os dados anteriores foram substituídos.",
         "source_filename": state.source_filename,
         "source_kind": state.source_kind,
         "stats": state.stats,
-        "default_selected_ids": default_selected_ids(state.products),
+        "default_selected_ids": default_selected_ids(visible_products),
     }
 
 

@@ -385,10 +385,24 @@ input {
   gap: 0.15rem;
 }
 
+.product-option-kicker {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-weight: 600;
+}
+
 .product-option-name {
   font-weight: 650;
   font-size: 0.92rem;
   line-height: 1.3;
+}
+
+.product-option-groups {
+  font-size: 0.82rem;
+  line-height: 1.35;
+  color: color-mix(in srgb, var(--ink) 82%, var(--muted));
 }
 
 .product-option-count {

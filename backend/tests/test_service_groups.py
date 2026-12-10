@@ -259,3 +259,72 @@ def test_product_filter_without_loaded_state_is_empty(client):
     )
     assert resp.status_code == 200
     assert resp.json()["items"] == []
+
+
+def test_produtos_hide_zero_attendances_and_expose_groups(client):
+    from app.services.product_catalog import ProductInfo
+    from app.services.simple_store import EmployeeCard
+
+    manuf = ProductInfo(
+        id="869",
+        nome=MANUFATURA,
+        categoria="CONSULTORIA EM PROCESSOS PRODUTIVOS",
+        atendimentos_count=2,
+        source="sgt",
+        isativo=True,
+    )
+    orphan = ProductInfo(
+        id="9999",
+        nome="PRODUTO SEM ATENDIMENTO ELEGIVEL",
+        atendimentos_count=0,
+        source="sgt",
+        isativo=True,
+    )
+    detail = AttendanceDetail(
+        atendimento_id="A1",
+        porte="Micro Empresa",
+        data_execucao="2026-01-01",
+        produto_nacional=MANUFATURA,
+        produto_id="869",
+    )
+    company = CompanyCard(
+        company_key="c1",
+        nome="Empresa X",
+        porte="Micro Empresa",
+        shared=False,
+        atendimentos=[detail],
+    )
+    set_state(
+        AppState(
+            source_filename="sgt-sync",
+            source_kind="sgt",
+            employees=[EmployeeCard(id="1", nome="Ana Silva")],
+            companies_by_employee={"1": [company]},
+            products=[manuf, orphan],
+        )
+    )
+    data = client.get("/api/produtos").json()
+    ids = {p["id"] for p in data["items"]}
+    assert "869" in ids
+    assert "9999" not in ids
+    assert all(p["atendimentos_count"] > 0 for p in data["items"])
+    item = next(p for p in data["items"] if p["id"] == "869")
+    assert item["nome"] == MANUFATURA
+    group_ids = {g["id"] for g in item["grupos"]}
+    group_names = {g["nome"] for g in item["grupos"]}
+    assert "bp" in group_ids
+    assert "cpp" in group_ids
+    assert "B+P (Cons. Processo Produtivo)" in group_names
+    assert "Consultoria em processo produtivos" in group_names
+    # Grupos oficiais vazios continuam listados no filtro de grupos.
+    grupos = {g["id"]: g for g in client.get("/api/grupos").json()["items"]}
+    assert len(grupos) == 9
+    assert grupos["potencializee"]["atendimentos_count"] == 0
+
+
+def test_imported_product_keeps_original_name_and_groups(client, tmp_path: Path):
+    catalog = _import(client, tmp_path, [_row("BP1", MANUFATURA, "Ana Silva")])
+    items = client.get("/api/produtos").json()["items"]
+    item = next(p for p in items if p["id"] == catalog[MANUFATURA])
+    assert item["nome"] == MANUFATURA
+    assert {g["id"] for g in item["grupos"]} >= {"bp", "cpp"}

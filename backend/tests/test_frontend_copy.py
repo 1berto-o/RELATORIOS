@@ -23,3 +23,8 @@ def test_app_tsx_without_redundant_copy():
     assert "Sincronizar SGT" in content
     assert "formatCnpj" in content
     assert "company-cnpj" in content
+    assert 'label="Projetos"' in content
+    assert "showProjectGroupLabels" in content
+    assert "Pesquisar projeto ou grupo..." in content
+    assert 'className="meta-label">Projeto<' in content or ">Projeto<" in content
+    assert "product-option-groups" in content

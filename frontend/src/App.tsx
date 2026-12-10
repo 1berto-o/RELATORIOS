@@ -58,11 +58,13 @@ function AttendanceBlock({
   showIndex,
   index,
   todayIso,
+  groupNames,
 }: {
   a: AtendimentoPrazo;
   showIndex: boolean;
   index: number;
   todayIso: string;
+  groupNames?: string[];
 }) {
   const iniciada = Boolean(a.data_execucao);
   const due = a.prazo.data_final_prevista;
@@ -112,8 +114,16 @@ function AttendanceBlock({
         ) : null}
         {a.produto_nacional ? (
           <div>
-            <span className="meta-label">Produto</span>
+            <span className="meta-label">Projeto</span>
             <span className="meta-value">{a.produto_nacional}</span>
+          </div>
+        ) : null}
+        {groupNames && groupNames.length > 0 ? (
+          <div>
+            <span className="meta-label">
+              {groupNames.length === 1 ? "Grupo" : "Grupos"}
+            </span>
+            <span className="meta-value">{groupNames.join(" · ")}</span>
           </div>
         ) : null}
         {a.titulo ? (
@@ -158,7 +168,14 @@ function AttendanceBlock({
   );
 }
 
-function MultiFilter<T extends { id: string; nome: string; atendimentos_count: number }>({
+function MultiFilter<
+  T extends {
+    id: string;
+    nome: string;
+    atendimentos_count: number;
+    grupos?: Array<{ id?: string; nome: string }>;
+  },
+>({
   label,
   items,
   selectedIds,
@@ -166,6 +183,7 @@ function MultiFilter<T extends { id: string; nome: string; atendimentos_count: n
   disabled,
   emptySearchLabel,
   searchPlaceholder,
+  showProjectGroupLabels = false,
 }: {
   label: string;
   items: T[];
@@ -174,6 +192,8 @@ function MultiFilter<T extends { id: string; nome: string; atendimentos_count: n
   disabled?: boolean;
   emptySearchLabel: string;
   searchPlaceholder: string;
+  /** Quando true, exibe Projeto e Grupo(s) como campos distintos. */
+  showProjectGroupLabels?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -263,12 +283,30 @@ function MultiFilter<T extends { id: string; nome: string; atendimentos_count: n
             ) : (
               visibleItems.map((p) => {
                 const checked = selectedSet.has(p.id);
+                const groupLabel = (p.grupos ?? []).map((g) => g.nome).join(" · ");
                 return (
                   <li key={p.id}>
                     <label className={`product-option${checked ? " active" : ""}`}>
                       <input type="checkbox" checked={checked} onChange={() => toggle(p.id)} />
                       <span className="product-option-text">
-                        <span className="product-option-name">{p.nome}</span>
+                        {showProjectGroupLabels ? (
+                          <>
+                            <span className="product-option-kicker">Projeto</span>
+                            <span className="product-option-name">{p.nome}</span>
+                            {groupLabel ? (
+                              <>
+                                <span className="product-option-kicker">
+                                  {(p.grupos?.length ?? 0) > 1 ? "Grupos" : "Grupo"}
+                                </span>
+                                <span className="product-option-groups">{groupLabel}</span>
+                              </>
+                            ) : (
+                              <span className="product-option-groups">Sem grupo classificado</span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="product-option-name">{p.nome}</span>
+                        )}
                         <span className="product-option-count">
                           {p.atendimentos_count}{" "}
                           {p.atendimentos_count === 1 ? "atendimento" : "atendimentos"}
@@ -561,6 +599,11 @@ export default function App() {
   const syncedLabel = formatSyncedAt(syncedAt);
   const sourceLabel =
     sourceKind === "sgt" ? "SGT" : sourceKind === "excel" ? "Excel" : null;
+  const productsById = useMemo(() => {
+    const map = new Map<string, Produto>();
+    for (const p of products) map.set(p.id, p);
+    return map;
+  }, [products]);
   const activeGroupNames = groups
     .filter((g) => selectedGroupIds.includes(g.id))
     .map((g) => g.nome);
@@ -628,7 +671,8 @@ export default function App() {
                 <p className="context-note">
                   Lista principal por responsável estimado (último lançamento de horas). Outros
                   colaboradores que registraram horas aparecem nos atendimentos. Os grupos de
-                  serviços são o filtro principal; produtos refinam por interseção.
+                  serviços são o filtro principal; projetos/produtos com atendimentos refinam
+                  por interseção e exibem o grupo correspondente.
                 </p>
               </>
             ) : null}
@@ -663,13 +707,14 @@ export default function App() {
               />
               {products.length > 0 ? (
                 <MultiFilter
-                  label="Produtos"
+                  label="Projetos"
                   items={products}
                   selectedIds={selectedProductIds}
                   onChange={setSelectedProductIds}
                   disabled={importing || syncing}
-                  emptySearchLabel="Nenhum produto encontrado para esta pesquisa."
-                  searchPlaceholder="Pesquisar projeto ou produto..."
+                  emptySearchLabel="Nenhum projeto encontrado para esta pesquisa."
+                  searchPlaceholder="Pesquisar projeto ou grupo..."
+                  showProjectGroupLabels
                 />
               ) : null}
             </div>
@@ -683,8 +728,8 @@ export default function App() {
                         ? "Grupos: todos."
                         : `Grupos: ${activeGroupNames.join(" · ")}.`,
                       selectedProductIds.length === products.length
-                        ? "Produtos: todos (complementar)."
-                        : `Produtos: ${activeProductNames.join(" · ")} (interseção).`,
+                        ? "Projetos: todos (complementar)."
+                        : `Projetos: ${activeProductNames.join(" · ")} (interseção).`,
                     ].join(" ")}
             </p>
           </div>
@@ -791,6 +836,11 @@ export default function App() {
                         showIndex={e.atendimentos.length > 1}
                         index={idx}
                         todayIso={todayIso}
+                        groupNames={
+                          a.produto_id
+                            ? productsById.get(a.produto_id)?.grupos?.map((g) => g.nome)
+                            : undefined
+                        }
                       />
                     ))}
                   </article>

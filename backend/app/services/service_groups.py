@@ -481,6 +481,34 @@ def count_attendances_for_group(
     return len(seen)
 
 
+def groups_for_product(product: ProductInfo) -> list[ServiceGroupDef]:
+    """Associa um produto do catálogo aos grupos oficiais.
+
+    Usa os mesmos critérios documentados. Para grupos que dependem do título do
+    atendimento (Neoenergia/Cimatec e Aliança Educacional), a associação no
+    catálogo segue apenas os product_ids da classificação validada — a filtragem
+    de atendimentos continua exigindo o título.
+    """
+    probe = AttendanceDetail(
+        atendimento_id="_catalog",
+        porte=None,
+        data_execucao=None,
+        produto_nacional=product.nome,
+        produto_id=product.id,
+        titulo="",
+    )
+    products_by_id = {product.id: product}
+    matched: list[ServiceGroupDef] = []
+    for group in SERVICE_GROUPS:
+        if group.id in {"neoenergia_cimatec", "alianca_educacional"}:
+            if product.id in group.product_ids:
+                matched.append(group)
+            continue
+        if attendance_matches_group(probe, group, products_by_id=products_by_id):
+            matched.append(group)
+    return matched
+
+
 def group_to_dict(
     group: ServiceGroupDef,
     *,
@@ -494,3 +522,19 @@ def group_to_dict(
         "criterio": group.criterio,
         "atendimentos_count": atendimentos_count,
     }
+
+
+def product_with_groups_dict(product: ProductInfo) -> dict:
+    """Serializa o produto preservando o nome original e anexando os grupos."""
+    payload = {
+        "id": product.id,
+        "nome": product.nome,
+        "isativo": product.isativo,
+        "isbasenacional": product.isbasenacional,
+        "codigodn": product.codigodn,
+        "categoria": product.categoria,
+        "atendimentos_count": product.atendimentos_count,
+        "source": product.source,
+        "grupos": [{"id": g.id, "nome": g.nome} for g in groups_for_product(product)],
+    }
+    return payload
