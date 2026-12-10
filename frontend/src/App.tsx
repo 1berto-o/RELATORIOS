@@ -19,6 +19,7 @@ import {
   statusFromRemaining,
   todaySaoPauloIso,
 } from "./countdown";
+import { filterProductsByQuery } from "./productSearch";
 import "./styles.css";
 
 type Screen = "funcionarios" | "empresas";
@@ -161,9 +162,15 @@ function ProductFilter({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const allSelected = products.length > 0 && selectedIds.length === products.length;
+  const visibleProducts = useMemo(
+    () => filterProductsByQuery(products, search),
+    [products, search]
+  );
 
   useEffect(() => {
     function onDocClick(e: MouseEvent) {
@@ -172,6 +179,13 @@ function ProductFilter({
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
+
+  useEffect(() => {
+    if (open) {
+      // Mantém o campo acessível ao abrir; não limpa a pesquisa entre aberturas.
+      requestAnimationFrame(() => searchRef.current?.focus());
+    }
+  }, [open]);
 
   const label =
     selectedIds.length === 0
@@ -200,6 +214,18 @@ function ProductFilter({
       </button>
       {open ? (
         <div className="product-filter-panel" role="listbox" aria-multiselectable="true">
+          <div className="product-filter-search">
+            <input
+              ref={searchRef}
+              type="search"
+              className="product-filter-search-input"
+              placeholder="Pesquisar projeto ou produto..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Pesquisar projeto ou produto"
+              autoComplete="off"
+            />
+          </div>
           <div className="product-filter-actions">
             <button
               type="button"
@@ -219,24 +245,28 @@ function ProductFilter({
             </button>
           </div>
           <ul className="product-filter-list">
-            {products.map((p) => {
-              const checked = selectedSet.has(p.id);
-              return (
-                <li key={p.id}>
-                  <label className={`product-option${checked ? " active" : ""}`}>
-                    <input type="checkbox" checked={checked} onChange={() => toggle(p.id)} />
-                    <span className="product-option-text">
-                      <span className="product-option-name">{p.nome}</span>
-                      <span className="product-option-count">
-                        {p.atendimentos_count}{" "}
-                        {p.atendimentos_count === 1 ? "atendimento" : "atendimentos"}
-                        {p.isativo === false ? " · inativo" : ""}
+            {visibleProducts.length === 0 ? (
+              <li className="product-filter-empty">Nenhum produto encontrado para esta pesquisa.</li>
+            ) : (
+              visibleProducts.map((p) => {
+                const checked = selectedSet.has(p.id);
+                return (
+                  <li key={p.id}>
+                    <label className={`product-option${checked ? " active" : ""}`}>
+                      <input type="checkbox" checked={checked} onChange={() => toggle(p.id)} />
+                      <span className="product-option-text">
+                        <span className="product-option-name">{p.nome}</span>
+                        <span className="product-option-count">
+                          {p.atendimentos_count}{" "}
+                          {p.atendimentos_count === 1 ? "atendimento" : "atendimentos"}
+                          {p.isativo === false ? " · inativo" : ""}
+                        </span>
                       </span>
-                    </span>
-                  </label>
-                </li>
-              );
-            })}
+                    </label>
+                  </li>
+                );
+              })
+            )}
           </ul>
         </div>
       ) : null}

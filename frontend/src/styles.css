@@ -288,13 +288,37 @@ input {
   border-radius: 14px;
   box-shadow: var(--shadow);
   padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  max-height: min(70vh, 420px);
+}
+
+.product-filter-search {
+  flex: 0 0 auto;
+}
+
+.product-filter-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.55rem 0.75rem;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+
+.product-filter-search-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--brand) 35%, transparent);
+  border-color: var(--brand);
 }
 
 .product-filter-actions {
   display: flex;
   justify-content: space-between;
   gap: 0.75rem;
-  margin-bottom: 0.55rem;
+  flex: 0 0 auto;
 }
 
 .linkish {
@@ -317,8 +341,17 @@ input {
   padding: 0;
   display: grid;
   gap: 0.35rem;
-  max-height: 280px;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
   overflow: auto;
+}
+
+.product-filter-empty {
+  padding: 0.85rem 0.6rem;
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1.35;
 }
 
 .product-option {
