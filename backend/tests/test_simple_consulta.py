@@ -182,20 +182,23 @@ def test_reference_workbook_em_execucao_only(client, reference_xlsx: Path):
         )
     assert resp.status_code == 200, resp.text
     stats = resp.json()["stats"]
-    assert stats["funcionarios"] == 15
-    assert stats["atendimentos_em_execucao"] == 65
-
     atd = pd.read_excel(reference_xlsx, sheet_name="Atendimentos", dtype=object)
     em = atd[atd["STATUS"].astype(str).str.strip() == "Aceito/Em execução"]
-    auth = {
-        "NOVO B+P MANUFATURA ENXUTA",
-        "NOVO B+P EFICIÊNCIA ENERGÉTICA",
-    }
-    expected = int(em["PRODUTO NACIONAL"].astype(str).str.strip().isin(auth).sum())
+    em = em[
+        em["PRODUTO NACIONAL"].notna()
+        & (em["PRODUTO NACIONAL"].astype(str).str.strip() != "")
+        & (em["PRODUTO NACIONAL"].astype(str).str.strip() != "nan")
+    ]
+    expected = int(len(em))
     assert stats["atendimentos_em_execucao"] == expected
+    assert stats["funcionarios"] == 20
+    assert stats["produtos"] == 3
+
+    catalog = client.get("/api/produtos").json()
+    assert len(catalog["default_selected_ids"]) == 2
 
     funcs = client.get("/api/funcionarios").json()["items"]
-    assert len(funcs) == 15
+    assert len(funcs) == 20
 
     sample = funcs[0]
     empresas = client.get(f"/api/funcionarios/{sample['id']}/empresas").json()["items"]

@@ -12,6 +12,12 @@ from typing import Any, BinaryIO
 
 import pandas as pd
 
+from app.services.product_catalog import (
+    DEFAULT_PRODUCT_NAMES,
+    ProductInfo,
+    excel_product_id,
+    norm_product,
+)
 from app.services.simple_store import (
     STATUS_EM_EXECUCAO,
     AppState,
@@ -77,20 +83,13 @@ def _porte(row: pd.Series) -> str | None:
     return _text(row.get("PORTE RECEITA")) or _text(row.get("PORTE CONTRATAÇÃO"))
 
 
-# Produtos nacionais autorizados (comparação exacta após normalização).
-AUTHORIZED_PRODUCTS = (
-    "NOVO B+P MANUFATURA ENXUTA",
-    "NOVO B+P EFICIÊNCIA ENERGÉTICA",
-)
+# Produtos da seleção inicial histórica (compatibilidade / testes).
+AUTHORIZED_PRODUCTS = DEFAULT_PRODUCT_NAMES
 
 
 def _norm_product(v: Any) -> str | None:
     """Normaliza PRODUTO NACIONAL: trim, colapsa espaços/quebras e casefold."""
-    text = _text(v)
-    if not text:
-        return None
-    text = re.sub(r"\s+", " ", text).strip()
-    return text.casefold() or None
+    return norm_product(v)
 
 
 AUTHORIZED_PRODUCTS_NORM = {_norm_product(p) for p in AUTHORIZED_PRODUCTS}
@@ -132,18 +131,26 @@ def _load_from_handle(handle: BinaryIO, filename: str) -> AppState:
     atd = atd.loc[mask].copy()
 
     em_exec = atd[atd["STATUS"].map(lambda v: _text(v) == STATUS_EM_EXECUCAO)].copy()
-    # Apenas os dois produtos nacionais autorizados entram na consulta.
-    em_exec = em_exec[em_exec["PRODUTO NACIONAL"].map(_is_authorized_product)].copy()
+    # Todos os produtos com nome; filtro dinâmico ocorre na leitura.
+    em_exec = em_exec[em_exec["PRODUTO NACIONAL"].map(lambda v: _text(v) is not None)].copy()
 
     employees: dict[str, dict[str, Any]] = {}
+    product_counts: dict[str, tuple[str, int]] = {}
 
     for _, row in em_exec.iterrows():
         atd_id = _text(row.get("ID"))
         if not atd_id:
             continue
+        produto_nome = _text(row.get("PRODUTO NACIONAL"))
+        if not produto_nome:
+            continue
+        produto_nome = re.sub(r"\s+", " ", produto_nome).strip()
         nomes = _split_consultores(row.get("CONSULTORES"))
         if not nomes:
             continue
+        produto_id = excel_product_id(produto_nome)
+        prev = product_counts.get(produto_id)
+        product_counts[produto_id] = (produto_nome, (prev[1] if prev else 0) + 1)
 
         doc = _digits(row.get("CNPJ"))
         nome_emp = _text(row.get("RAZÃO SOCIAL")) or _text(row.get("CLIENTE"))
@@ -160,6 +167,9 @@ def _load_from_handle(handle: BinaryIO, filename: str) -> AppState:
             data_emissao=_date_text(row.get("DATA DE EMISSÃO")) if "DATA DE EMISSÃO" in atd.columns else None,
             data_negociacao=_date_text(row.get("DATA DE NEGOCIAÇÃO")) if "DATA DE NEGOCIAÇÃO" in atd.columns else None,
             data_aceitacao=_date_text(row.get("DATA DE ACEITAÇÃO")) if "DATA DE ACEITAÇÃO" in atd.columns else None,
+            status=STATUS_EM_EXECUCAO,
+            produto_nacional=produto_nome,
+            produto_id=produto_id,
         )
 
         for nome in nomes:
@@ -206,6 +216,18 @@ def _load_from_handle(handle: BinaryIO, filename: str) -> AppState:
             company_index[(eid, card.company_key)] = card
         companies_by_employee[eid] = cards
 
+    products = [
+        ProductInfo(
+            id=pid,
+            nome=nome,
+            atendimentos_count=count,
+            source="excel",
+        )
+        for pid, (nome, count) in sorted(
+            product_counts.items(), key=lambda item: item[1][0].casefold()
+        )
+    ]
+
     return AppState(
         source_filename=filename,
         source_kind="excel",
@@ -213,10 +235,12 @@ def _load_from_handle(handle: BinaryIO, filename: str) -> AppState:
         employees=employee_cards,
         companies_by_employee=companies_by_employee,
         company_index=company_index,
+        products=products,
         stats={
             "funcionarios": len(employee_cards),
             "atendimentos_em_execucao": int(len(em_exec)),
             "atendimentos_sem_consultor": 0,
+            "produtos": len(products),
             "empresas_distintas": len({key for (_, key) in company_index}),
         },
     )

@@ -9,8 +9,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from app.services.product_catalog import (
+    DEFAULT_PRODUCT_IDS,
+    ProductInfo,
+    parse_produto_nacional_row,
+    product_id_str,
+)
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
-from app.services.simple_excel import AUTHORIZED_PRODUCTS_NORM, _norm_product
 from app.services.simple_store import (
     STATUS_EM_EXECUCAO,
     UNASSIGNED_EMPLOYEE_ID,
@@ -24,8 +29,8 @@ from app.services.simple_store import (
 
 logger = logging.getLogger(__name__)
 
-# IDs observados na auditoria; a filtragem principal usa descrição normalizada.
-KNOWN_PRODUCT_IDS = {869, 870}
+# Compatibilidade: IDs da seleção inicial histórica.
+KNOWN_PRODUCT_IDS = set(DEFAULT_PRODUCT_IDS)
 
 
 def _norm_name(name: str) -> str:
@@ -110,16 +115,91 @@ def _produto_nacional(atd: dict[str, Any]) -> tuple[str | None, int | None]:
 
 
 def is_eligible_attendance(atd: dict[str, Any]) -> bool:
+    """Elegível para carga: status em execução e produto nacional identificado.
+
+    A restrição aos produtos 869/870 passa a ser filtro de leitura (UI/API),
+    não mais exclusão na sincronização.
+    """
     status = _status_descricao(atd)
     if status != STATUS_EM_EXECUCAO:
         # Também aceitar variantes "Aceito" / "Em execução" isoladas se aparecerem.
         if status not in {"Aceito", "Em execução"}:
             return False
     desc, pid = _produto_nacional(atd)
-    if pid in KNOWN_PRODUCT_IDS:
-        return True
-    norm = _norm_product(desc)
-    return bool(norm) and norm in AUTHORIZED_PRODUCTS_NORM
+    return bool(desc) or pid is not None
+
+
+def fetch_produto_nacional_catalog(
+    client: SgtClient,
+    *,
+    on_progress: Callable[[str], None] | None = None,
+) -> list[ProductInfo]:
+    """Obtém catálogo em GET /integracao-produto-nacional."""
+
+    def _progress(msg: str) -> None:
+        if on_progress:
+            on_progress(msg)
+
+    rows = client.iter_pages(
+        "/integracao-produto-nacional",
+        on_page=lambda page, total, n: _progress(
+            f"Produtos nacionais: página {page}"
+            + (f"/{total}" if total else "")
+            + f" ({n} registros)"
+        ),
+    )
+    products: list[ProductInfo] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        info = parse_produto_nacional_row(row)
+        if not info or info.id in seen:
+            continue
+        seen.add(info.id)
+        products.append(info)
+    products.sort(key=lambda p: p.nome.casefold())
+    return products
+
+
+def _merge_products_catalog(
+    api_products: list[ProductInfo],
+    attendance_products: dict[str, tuple[str, int]],
+) -> list[ProductInfo]:
+    """Une catálogo SGT com produtos observados nos atendimentos elegíveis."""
+    by_id: dict[str, ProductInfo] = {p.id: p for p in api_products}
+    for pid, (nome, count) in attendance_products.items():
+        existing = by_id.get(pid)
+        if existing:
+            by_id[pid] = ProductInfo(
+                id=existing.id,
+                nome=existing.nome or nome,
+                isativo=existing.isativo,
+                isbasenacional=existing.isbasenacional,
+                codigodn=existing.codigodn,
+                atendimentos_count=count,
+                source=existing.source,
+            )
+        else:
+            by_id[pid] = ProductInfo(
+                id=pid,
+                nome=nome,
+                atendimentos_count=count,
+                source="attendance",
+            )
+    # Zera contagem nos que não aparecem em atendimentos
+    for pid, p in list(by_id.items()):
+        if pid not in attendance_products and p.atendimentos_count:
+            by_id[pid] = ProductInfo(
+                id=p.id,
+                nome=p.nome,
+                isativo=p.isativo,
+                isbasenacional=p.isbasenacional,
+                codigodn=p.codigodn,
+                atendimentos_count=0,
+                source=p.source,
+            )
+    return sorted(by_id.values(), key=lambda p: p.nome.casefold())
 
 
 def _cliente_tem_identidade(cliente: Any) -> bool:
@@ -290,6 +370,7 @@ def build_app_state_from_sgt(
     producao: list[dict[str, Any]],
     colaboradores: list[dict[str, Any]],
     source_label: str = "SGT API",
+    api_products: list[ProductInfo] | None = None,
 ) -> AppState:
     cons_index = build_attendance_consultant_index(producao)
     colab_by_id: dict[int, str] = {}
@@ -316,6 +397,7 @@ def build_app_state_from_sgt(
     employees: dict[str, dict[str, Any]] = {}
     unassigned_count = 0
     unresolved_company_count = 0
+    attendance_products: dict[str, tuple[str, int]] = {}
 
     def ensure_employee(eid: str, nome: str) -> dict[str, Any]:
         return employees.setdefault(eid, {"id": eid, "nome": nome, "companies": {}})
@@ -327,7 +409,11 @@ def build_app_state_from_sgt(
             continue
         atd_id = str(atd_id_int)
         status = _status_descricao(atd) or STATUS_EM_EXECUCAO
-        produto, _ = _produto_nacional(atd)
+        produto, produto_id_int = _produto_nacional(atd)
+        pid = product_id_str(produto_id_int) or (f"nome:{produto}" if produto else None)
+        if pid and produto:
+            prev = attendance_products.get(pid)
+            attendance_products[pid] = (produto, (prev[1] if prev else 0) + 1)
         company_key, company_name, porte, cnpj, cliente_id = _company_from_attendance(atd)
         if company_name == "Empresa não informada":
             unresolved_company_count += 1
@@ -340,6 +426,7 @@ def build_app_state_from_sgt(
             data_aceitacao=_iso_date(atd.get("dataaceitacao")),
             status=status,
             produto_nacional=produto,
+            produto_id=pid,
             sem_consultor=False,
             shared=False,
         )
@@ -428,6 +515,7 @@ def build_app_state_from_sgt(
                     data_aceitacao=detail.data_aceitacao,
                     status=detail.status,
                     produto_nacional=detail.produto_nacional,
+                    produto_id=detail.produto_id,
                     sem_consultor=False,
                     shared=has_others,
                     responsavel_estimado_id=detail.responsavel_estimado_id,
@@ -461,6 +549,14 @@ def build_app_state_from_sgt(
             company_index[(eid, card.company_key)] = card
         companies_by_employee[eid] = cards
 
+    products = _merge_products_catalog(api_products or [], attendance_products)
+    # Catálogo da UI: produtos com atendimentos + restantes ativos do SGT (sem inventar campos).
+    catalog = [
+        p
+        for p in products
+        if p.atendimentos_count > 0 or p.isativo is not False
+    ]
+
     synced_at = datetime.now(timezone.utc).isoformat()
     return AppState(
         source_filename=source_label,
@@ -469,6 +565,7 @@ def build_app_state_from_sgt(
         employees=employee_cards,
         companies_by_employee=companies_by_employee,
         company_index=company_index,
+        products=catalog,
         stats={
             "funcionarios": len([e for e in employee_cards if e.id != UNASSIGNED_EMPLOYEE_ID]),
             "atendimentos_em_execucao": len(eligible),
@@ -477,6 +574,7 @@ def build_app_state_from_sgt(
             "atendimentos_sem_empresa_resolvida": unresolved_company_count,
             "producao_lancamentos": len(producao),
             "atendimentos_brutos": len(atendimentos),
+            "produtos": len(catalog),
         },
     )
 
@@ -687,28 +785,35 @@ def sync_from_sgt(
             ),
         )
 
-    _progress("Coletando atendimentos e produção apropriada em paralelo")
+    _progress("Coletando produtos, atendimentos e produção apropriada")
     atendimentos: list[dict[str, Any]] = []
     producao: list[dict[str, Any]] = []
-    # Dois clientes derivados compartilhariam o mesmo token/deadline; usamos o
-    # mesmo client sequencialmente em threads com um lock interno do httpx Client
-    # (thread-safe para requests).
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    api_products: list[ProductInfo] = []
+
+    def _fetch_produtos() -> list[ProductInfo]:
+        return fetch_produto_nacional_catalog(client, on_progress=_progress)
+
+    # httpx.Client é thread-safe para requests; três coletas em paralelo.
+    with ThreadPoolExecutor(max_workers=3) as pool:
         futures = {
             pool.submit(_fetch_atendimentos): "atendimentos",
             pool.submit(_fetch_producao): "producao",
+            pool.submit(_fetch_produtos): "produtos",
         }
         for fut in as_completed(futures):
             label = futures[fut]
             data = fut.result()
             if label == "atendimentos":
                 atendimentos = data
-            else:
+            elif label == "producao":
                 producao = data
+            else:
+                api_products = data
 
     _progress(
         f"Coleta concluída: {len(atendimentos)} atendimentos, "
-        f"{len(producao)} lançamentos de produção"
+        f"{len(producao)} lançamentos de produção, "
+        f"{len(api_products)} produtos nacionais"
     )
     enrich_stats = enrich_attendances_with_clients(
         client,
@@ -727,6 +832,7 @@ def sync_from_sgt(
         atendimentos=atendimentos,
         producao=producao,
         colaboradores=[],
+        api_products=api_products,
     )
     state.stats.update(enrich_stats)
     _progress("Sincronização concluída")

@@ -7,10 +7,13 @@ A aplicação **não exige autenticação** de usuário final. Qualquer pessoa c
 ## Fluxo
 
 1. Sincronizar com o SGT **ou** importar Excel (`.xlsx`)
-2. Ver consultores/funcionários
-3. Selecionar um consultor
-4. Ver empresas com atendimento **Aceito/Em execução**
-5. Consultar porte, produto, datas, prazo e contagem regressiva
+2. Escolher um ou vários produtos no filtro dinâmico
+3. Ver responsáveis estimados
+4. Selecionar um responsável
+5. Ver empresas com atendimento **Aceito/Em execução** nos produtos selecionados
+6. Consultar porte, produto, datas, prazo e contagem regressiva
+
+Seleção inicial: Manufatura Enxuta e Eficiência Energética (IDs 869/870 quando presentes). O filtro é por navegador e não altera o estado global. O catálogo SGT vem de `GET /integracao-produto-nacional` na sincronização.
 
 Atendimentos sem horas de produção apropriada aparecem em **Sem consultor identificado**.
 

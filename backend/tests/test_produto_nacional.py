@@ -62,7 +62,7 @@ def test_authorized_products_exact_only():
     assert not _is_authorized_product(None)
 
 
-def test_import_keeps_only_authorized_products(client, tmp_path: Path):
+def test_import_loads_all_products_and_filters_on_read(client, tmp_path: Path):
     path = tmp_path / "produtos.xlsx"
     _save(
         path,
@@ -143,25 +143,37 @@ def test_import_keeps_only_authorized_products(client, tmp_path: Path):
         )
     assert resp.status_code == 200, resp.text
     stats = resp.json()["stats"]
-    assert stats["atendimentos_em_execucao"] == 2
-    assert stats["funcionarios"] == 2
+    assert stats["atendimentos_em_execucao"] == 4
+    assert stats["produtos"] == 4
 
+    catalog = client.get("/api/produtos").json()
+    assert catalog["loaded"] is True
+    assert len(catalog["default_selected_ids"]) == 2
+
+    # Sem filtro: todos os funcionários
     funcs = client.get("/api/funcionarios").json()["items"]
+    assert {f["nome"] for f in funcs} == {
+        "Ana Silva",
+        "Bruno Costa",
+        "Carla Dias",
+        "Diego Alves",
+    }
+
+    # Filtro histórico (dois produtos default)
+    params = [("produto", pid) for pid in catalog["default_selected_ids"]]
+    funcs = client.get("/api/funcionarios", params=params).json()["items"]
     nomes = {f["nome"] for f in funcs}
     assert nomes == {"Ana Silva", "Bruno Costa"}
     assert "Carla Dias" not in nomes
-    assert "Diego Alves" not in nomes
 
     ana = next(f for f in funcs if f["nome"] == "Ana Silva")
     assert ana["empresas_count"] == 1
-    bruno = next(f for f in funcs if f["nome"] == "Bruno Costa")
-    assert bruno["empresas_count"] == 1
-    empresas = client.get(f"/api/funcionarios/{ana['id']}/empresas").json()["items"]
-    assert len(empresas) == ana["empresas_count"]
-    assert empresas[0]["nome"] == "Empresa Alpha Ltda"
+    empresas = client.get(
+        f"/api/funcionarios/{ana['id']}/empresas",
+        params=params,
+    ).json()["items"]
     assert empresas[0]["atendimentos_count"] == 2
     assert {a["atendimento_id"] for a in empresas[0]["atendimentos"]} == {"M1", "E1"}
-    assert "S1" not in {a["atendimento_id"] for a in empresas[0]["atendimentos"]}
 
 
 def test_missing_produto_nacional_column_rejects(client, tmp_path: Path):

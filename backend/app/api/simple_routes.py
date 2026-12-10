@@ -7,10 +7,11 @@ import time
 from datetime import date
 from threading import Lock
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 
 from app.core.config import Settings, get_settings
 from app.services.deadline import compute_deadline, today_sao_paulo
+from app.services.product_catalog import default_selected_ids, product_to_dict
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
 from app.services.sgt_sync import sync_from_sgt
 from app.services.simple_excel import load_workbook_bytes
@@ -19,7 +20,10 @@ from app.services.simple_store import (
     AttendanceDetail,
     CompanyCard,
     clear_state,
+    count_companies_for_employee,
+    filter_companies_by_products,
     get_state,
+    product_ids_in_catalog,
     set_state,
 )
 from app.services.sync_guard import sync_guard, sync_status_payload
@@ -43,6 +47,7 @@ def _serialize_attendance(a: AttendanceDetail, *, today: date | None = None) -> 
         ),
         "status": a.status,
         "produto_nacional": a.produto_nacional,
+        "produto_id": a.produto_id,
         "sem_consultor": bool(a.sem_consultor),
         "shared": bool(a.shared),
         "responsavel_estimado_id": a.responsavel_estimado_id or a.ultimo_consultor_id,
@@ -68,6 +73,24 @@ def _serialize_company(c: CompanyCard, *, today: date | None = None) -> dict:
     }
 
 
+def _parse_product_filter(produto: list[str] | None) -> set[str] | None:
+    """Interpreta query de produtos. None=sem filtro; set vazio=nenhum."""
+    if produto is None:
+        return None
+    cleaned = [p.strip() for p in produto if p is not None and str(p).strip()]
+    if not cleaned:
+        return set()
+    state = get_state()
+    known = product_ids_in_catalog(state)
+    unknown = sorted({p for p in cleaned if p not in known})
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Produto(s) inválido(s) ou inexistente(s) no catálogo: {', '.join(unknown)}",
+        )
+    return set(cleaned)
+
+
 def _run_sgt_sync_job(settings: Settings) -> None:
     """Executa a sincronização em background, sempre liberando o lock no finally."""
     error_msg: str | None = None
@@ -81,12 +104,14 @@ def _run_sgt_sync_job(settings: Settings) -> None:
             page_limit=settings.sgt_page_limit,
             deadline_monotonic=deadline,
         ) as client:
+            # Estado novo montado isoladamente; só publica no sucesso.
             state = sync_from_sgt(client, on_progress=sync_guard.heartbeat)
         set_state(state)
         logger.info(
-            "SGT sync finished ok funcionarios=%s atendimentos=%s",
+            "SGT sync finished ok funcionarios=%s atendimentos=%s produtos=%s",
             state.stats.get("funcionarios"),
             state.stats.get("atendimentos_em_execucao"),
+            state.stats.get("produtos"),
         )
     except SgtAuthError as exc:
         error_msg = str(exc)
@@ -117,15 +142,35 @@ def status(settings: Settings = Depends(get_settings)) -> dict:
         "synced_at": state.synced_at,
         "stats": state.stats,
         "funcionarios": len(state.employees),
+        "produtos": len(state.products),
         "sgt_configured": settings.has_sgt_token,
         "shared_memory": True,
+        "single_instance_required": True,
         "note": (
-            "Os dados ficam apenas em memória e são compartilhados por todos os visitantes. "
-            "Uma reinicialização da API exige nova importação Excel ou sincronização SGT."
+            "Os dados ficam em memória e são compartilhados por todos os visitantes. "
+            "Filtros de produto são por navegador e não alteram o estado global. "
+            "A sincronização SGT é operação única do sistema. "
+            "Manter uma única instância do backend. "
+            "Reinício da API exige nova importação Excel ou sincronização SGT."
         ),
     }
     payload.update(sync_status_payload())
     return payload
+
+
+@router.get("/produtos")
+def list_produtos() -> dict:
+    """Catálogo de produtos carregado na sincronização/importação."""
+    state = get_state()
+    return {
+        "loaded": bool(state.source_filename),
+        "source_kind": state.source_kind,
+        "source": "integracao-produto-nacional" if state.source_kind == "sgt" else "planilha",
+        "source_endpoint_referencia": "/integracao-produto-nacional",
+        "default_selected_ids": default_selected_ids(state.products),
+        "items": [product_to_dict(p) for p in state.products],
+        **sync_status_payload(),
+    }
 
 
 @router.post("/import")
@@ -133,6 +178,12 @@ async def import_excel(
     file: UploadFile = File(...),
     settings: Settings = Depends(get_settings),
 ) -> dict:
+    if sync_guard.snapshot().running:
+        raise HTTPException(
+            status_code=409,
+            detail="Há uma sincronização SGT em andamento. Aguarde a conclusão antes de importar.",
+        )
+
     name = (file.filename or "").strip() or "planilha.xlsx"
     lower = name.lower()
     if not lower.endswith(".xlsx"):
@@ -174,6 +225,7 @@ async def import_excel(
         "source_filename": state.source_filename,
         "source_kind": state.source_kind,
         "stats": state.stats,
+        "default_selected_ids": default_selected_ids(state.products),
     }
 
 
@@ -184,6 +236,12 @@ def sync_sgt(settings: Settings = Depends(get_settings)) -> dict:
         raise HTTPException(
             status_code=503,
             detail="Integração SGT não configurada (SGT_INTEGRATION_TOKEN ausente).",
+        )
+
+    if _import_lock.locked():
+        raise HTTPException(
+            status_code=409,
+            detail="Há uma importação Excel em andamento. Aguarde a conclusão antes de sincronizar.",
         )
 
     # Atualiza prazo de reclaim conforme configuração atual.
@@ -217,38 +275,56 @@ def clear_data() -> dict:
 
 
 @router.get("/funcionarios")
-def list_funcionarios(q: str | None = None) -> dict:
+def list_funcionarios(
+    q: str | None = None,
+    produto: list[str] | None = Query(default=None),
+) -> dict:
     state = get_state()
+    selected = _parse_product_filter(produto)
     items = state.employees
     if q and q.strip():
         needle = q.strip().lower()
         items = [e for e in items if needle in e.nome.lower()]
+
+    serialized = []
+    for e in items:
+        empresas_count = count_companies_for_employee(state, e.id, selected)
+        if selected is not None and empresas_count == 0:
+            continue
+        serialized.append(
+            {
+                "id": e.id,
+                "nome": e.nome,
+                "sem_consultor": e.id == UNASSIGNED_EMPLOYEE_ID,
+                "empresas_count": empresas_count,
+            }
+        )
+
     return {
         "loaded": bool(state.source_filename),
         "source_filename": state.source_filename,
         "source_kind": state.source_kind,
         "synced_at": state.synced_at,
-        "items": [
-            {
-                "id": e.id,
-                "nome": e.nome,
-                "sem_consultor": e.id == UNASSIGNED_EMPLOYEE_ID,
-                # Empresas distintas já filtradas (produto + Aceito/Em execução).
-                "empresas_count": len(state.companies_by_employee.get(e.id, [])),
-            }
-            for e in items
-        ],
+        "produto_ids": sorted(selected) if selected is not None else None,
+        "items": serialized,
         **sync_status_payload(),
     }
 
 
 @router.get("/funcionarios/{employee_id}/empresas")
-def list_empresas(employee_id: str) -> dict:
+def list_empresas(
+    employee_id: str,
+    produto: list[str] | None = Query(default=None),
+) -> dict:
     state = get_state()
     employee = next((e for e in state.employees if e.id == employee_id), None)
     if not employee:
         raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
-    companies = state.companies_by_employee.get(employee_id, [])
+    selected = _parse_product_filter(produto)
+    companies = filter_companies_by_products(
+        state.companies_by_employee.get(employee_id, []),
+        selected,
+    )
     today = today_sao_paulo()
     return {
         "funcionario": {
@@ -259,5 +335,6 @@ def list_empresas(employee_id: str) -> dict:
         },
         "referencia": today.isoformat(),
         "timezone": "America/Sao_Paulo",
+        "produto_ids": sorted(selected) if selected is not None else None,
         "items": [_serialize_company(c, today=today) for c in companies],
     }

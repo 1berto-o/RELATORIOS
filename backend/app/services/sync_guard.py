@@ -56,18 +56,20 @@ class SyncGuard:
             )
 
     def try_acquire(self, *, progress: str = "Iniciando sincronização SGT…") -> bool:
-        """Tenta adquirir o lock. Reclama se a execução atual ultrapassou o tempo máximo."""
+        """Tenta adquirir o lock. Reclama se não houver heartbeat dentro do prazo."""
         with self._lock:
             now = _utc_now()
             if self._held:
-                assert self._started_at is not None
-                age = (now - self._started_at).total_seconds()
-                if age < self._max_age_seconds:
+                # Reclaim por inatividade de heartbeat (updated_at), não só tempo total.
+                anchor = self._updated_at or self._started_at
+                assert anchor is not None
+                idle = (now - anchor).total_seconds()
+                if idle < self._max_age_seconds:
                     return False
-                # Execução abandonada / excedeu o prazo: libera para nova tentativa.
+                # Execução abandonada / sem progresso: libera para nova tentativa.
                 self._held = False
                 self._last_error = (
-                    "Sincronização anterior excedeu o tempo máximo e foi liberada automaticamente."
+                    "Sincronização anterior ficou sem progresso e foi liberada automaticamente."
                 )
             self._held = True
             self._started_at = now

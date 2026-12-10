@@ -168,17 +168,29 @@ def test_no_reliable_launch_date_goes_unassigned():
 def test_status_and_product_filters():
     ok = _atd(1)
     bad_status = _atd(2, status="Concluído")
-    bad_product = _atd(3, produto="OUTRO PRODUTO", produto_id=1)
+    other_product = _atd(3, produto="OUTRO PRODUTO", produto_id=1)
     assert is_eligible_attendance(ok) is True
     assert is_eligible_attendance(bad_status) is False
-    assert is_eligible_attendance(bad_product) is False
+    # Outros produtos entram na carga; o filtro dinâmico ocorre na leitura.
+    assert is_eligible_attendance(other_product) is True
 
     state = build_app_state_from_sgt(
-        atendimentos=[ok, bad_status, bad_product],
-        producao=[_prod(1, 1, "Ana", "2026-01-01T10:00:00.000Z")],
+        atendimentos=[ok, bad_status, other_product],
+        producao=[
+            _prod(1, 1, "Ana", "2026-01-01T10:00:00.000Z"),
+            _prod(3, 1, "Ana", "2026-01-02T10:00:00.000Z"),
+        ],
         colaboradores=[{"id": 1, "nome": "Ana"}],
     )
-    assert state.stats["atendimentos_em_execucao"] == 1
+    assert state.stats["atendimentos_em_execucao"] == 2
+    assert {p.id for p in state.products} >= {"869", "1"}
+    all_pids = {
+        a.produto_id
+        for cards in state.companies_by_employee.values()
+        for c in cards
+        for a in c.atendimentos
+    }
+    assert all_pids == {"869", "1"}
 
 
 def test_company_association_and_porte():
@@ -487,6 +499,25 @@ def test_sync_from_sgt_enriches_and_keeps_background_contract(monkeypatch):
             "data": [_cliente_payload(55, razao="Empresa Sync", porte="Micro Empresa")],
             "meta": {"totalItems": 1, "totalPages": 1},
         },
+        "/integracao-produto-nacional": {
+            "data": [
+                {
+                    "id": 869,
+                    "descricao": "NOVO B+P MANUFATURA ENXUTA",
+                    "isativo": True,
+                    "isbasenacional": True,
+                    "codigodn": "412155",
+                },
+                {
+                    "id": 870,
+                    "descricao": "NOVO B+P EFICIÊNCIA ENERGÉTICA",
+                    "isativo": True,
+                    "isbasenacional": True,
+                    "codigodn": "412156",
+                },
+            ],
+            "meta": {"totalPages": 1, "totalItems": 2},
+        },
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -502,9 +533,13 @@ def test_sync_from_sgt_enriches_and_keeps_background_contract(monkeypatch):
     assert state.stats["empresas_distintas"] == 1
     assert state.stats["clientes_enriquecidos"] == 1
     assert state.stats["atendimentos_sem_empresa_resolvida"] == 0
+    assert state.stats["produtos"] >= 1
+    assert any(p.id == "869" for p in state.products)
     card = state.companies_by_employee[state.employees[0].id][0]
     assert card.nome == "Empresa Sync"
     assert card.cnpj == "12345678000190"
+    assert card.atendimentos[0].produto_id == "869"
+    assert any("Produtos nacionais" in msg for msg in progress)
     assert any("Resolvendo empresas" in msg for msg in progress)
     assert progress[-1] == "Sincronização concluída"
 
@@ -670,8 +705,10 @@ def test_sync_guard_reclaims_stale_lock():
     guard = SyncGuard(max_age_seconds=10.0)
     assert guard.try_acquire(progress="first") is True
     assert guard.try_acquire(progress="second") is False
-    # Simula execução antiga (força started_at no passado).
-    guard._started_at = datetime.now(timezone.utc) - timedelta(seconds=10)  # noqa: SLF001
+    # Simula execução sem heartbeat (updated_at antigo).
+    stale = datetime.now(timezone.utc) - timedelta(seconds=10)
+    guard._started_at = stale  # noqa: SLF001
+    guard._updated_at = stale  # noqa: SLF001
     assert guard.snapshot().running is True
     assert guard.try_acquire(progress="reclaimed") is True
     assert guard.snapshot().progress == "reclaimed"

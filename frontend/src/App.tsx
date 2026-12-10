@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchEmpresas,
   fetchFuncionarios,
+  fetchProdutos,
   fetchStatus,
   importExcel,
   syncSgt,
@@ -9,6 +10,7 @@ import {
   type AtendimentoPrazo,
   type EmpresaCard,
   type Funcionario,
+  type Produto,
 } from "./api";
 import {
   countdownLabel,
@@ -147,6 +149,101 @@ function AttendanceBlock({
   );
 }
 
+function ProductFilter({
+  products,
+  selectedIds,
+  onChange,
+  disabled,
+}: {
+  products: Produto[];
+  selectedIds: string[];
+  onChange: (ids: string[]) => void;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const allSelected = products.length > 0 && selectedIds.length === products.length;
+
+  useEffect(() => {
+    function onDocClick(e: MouseEvent) {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    }
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
+
+  const label =
+    selectedIds.length === 0
+      ? "Nenhum produto"
+      : selectedIds.length === products.length
+        ? "Todos os produtos"
+        : `${selectedIds.length} produto${selectedIds.length === 1 ? "" : "s"}`;
+
+  function toggle(id: string) {
+    if (selectedSet.has(id)) onChange(selectedIds.filter((x) => x !== id));
+    else onChange([...selectedIds, id]);
+  }
+
+  return (
+    <div className={`product-filter${open ? " open" : ""}`} ref={rootRef}>
+      <button
+        type="button"
+        className="product-filter-trigger"
+        disabled={disabled || products.length === 0}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="product-filter-label">Produtos</span>
+        <span className="product-filter-value">{label}</span>
+      </button>
+      {open ? (
+        <div className="product-filter-panel" role="listbox" aria-multiselectable="true">
+          <div className="product-filter-actions">
+            <button
+              type="button"
+              className="linkish"
+              onClick={() => onChange(products.map((p) => p.id))}
+              disabled={allSelected}
+            >
+              Selecionar todos
+            </button>
+            <button
+              type="button"
+              className="linkish"
+              onClick={() => onChange([])}
+              disabled={selectedIds.length === 0}
+            >
+              Limpar
+            </button>
+          </div>
+          <ul className="product-filter-list">
+            {products.map((p) => {
+              const checked = selectedSet.has(p.id);
+              return (
+                <li key={p.id}>
+                  <label className={`product-option${checked ? " active" : ""}`}>
+                    <input type="checkbox" checked={checked} onChange={() => toggle(p.id)} />
+                    <span className="product-option-text">
+                      <span className="product-option-name">{p.nome}</span>
+                      <span className="product-option-count">
+                        {p.atendimentos_count}{" "}
+                        {p.atendimentos_count === 1 ? "atendimento" : "atendimentos"}
+                        {p.isativo === false ? " · inativo" : ""}
+                      </span>
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function App() {
   const [screen, setScreen] = useState<Screen>("funcionarios");
   const [loaded, setLoaded] = useState(false);
@@ -155,6 +252,9 @@ export default function App() {
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([]);
+  const [products, setProducts] = useState<Produto[]>([]);
+  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
+  const [productsReady, setProductsReady] = useState(false);
   const [selectedFunc, setSelectedFunc] = useState<Funcionario | null>(null);
   const [empresas, setEmpresas] = useState<EmpresaCard[]>([]);
   const [todayIso, setTodayIso] = useState(() => todaySaoPauloIso());
@@ -164,6 +264,7 @@ export default function App() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const selectionBootstrapped = useRef(false);
 
   useEffect(() => {
     let timer: number | undefined;
@@ -177,21 +278,49 @@ export default function App() {
     };
   }, []);
 
-  const refreshFuncionarios = useCallback(async (q?: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const data = await fetchFuncionarios(q);
-      setLoaded(data.loaded);
-      setSourceKind(data.source_kind ?? null);
-      setSyncedAt(data.synced_at ?? null);
-      setFuncionarios(data.items);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao carregar funcionários.");
-    } finally {
-      setBusy(false);
+  const loadCatalog = useCallback(async (preferDefaults = false) => {
+    const data = await fetchProdutos();
+    setProducts(data.items);
+    setProductsReady(true);
+    if (!selectionBootstrapped.current || preferDefaults) {
+      const initial =
+        data.default_selected_ids.length > 0
+          ? data.default_selected_ids
+          : data.items.map((p) => p.id);
+      setSelectedProductIds(initial);
+      selectionBootstrapped.current = true;
+    } else {
+      setSelectedProductIds((prev) => {
+        const known = new Set(data.items.map((p) => p.id));
+        const kept = prev.filter((id) => known.has(id));
+        if (kept.length > 0) return kept;
+        return data.default_selected_ids.length > 0
+          ? data.default_selected_ids
+          : data.items.map((p) => p.id);
+      });
     }
+    return data;
   }, []);
+
+  const refreshFuncionarios = useCallback(
+    async (q?: string, productIds?: string[]) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const ids = productIds ?? selectedProductIds;
+        const data = await fetchFuncionarios(q, productsReady ? ids : undefined);
+        setLoaded(data.loaded);
+        setSourceKind(data.source_kind ?? null);
+        setSyncedAt(data.synced_at ?? null);
+        setFuncionarios(data.items);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Falha ao carregar funcionários.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [productsReady, selectedProductIds]
+  );
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -206,16 +335,56 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void refreshStatus();
-    void refreshFuncionarios();
-  }, [refreshFuncionarios, refreshStatus]);
+    void (async () => {
+      await refreshStatus();
+      try {
+        const catalog = await loadCatalog(true);
+        if (catalog.loaded) {
+          const ids =
+            catalog.default_selected_ids.length > 0
+              ? catalog.default_selected_ids
+              : catalog.items.map((p) => p.id);
+          await refreshFuncionarios(undefined, ids);
+        }
+      } catch {
+        await refreshFuncionarios(undefined, undefined);
+      }
+    })();
+    // bootstrap único
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
+    if (!productsReady || !loaded) return;
     const t = window.setTimeout(() => {
-      void refreshFuncionarios(query.trim() || undefined);
+      void refreshFuncionarios(query.trim() || undefined, selectedProductIds);
     }, 220);
     return () => window.clearTimeout(t);
-  }, [query, refreshFuncionarios]);
+  }, [query, selectedProductIds, productsReady, loaded, refreshFuncionarios]);
+
+  useEffect(() => {
+    if (screen !== "empresas" || !selectedFunc || !productsReady) return;
+    let cancelled = false;
+    void (async () => {
+      setBusy(true);
+      try {
+        const data = await fetchEmpresas(selectedFunc.id, selectedProductIds);
+        if (!cancelled) {
+          setEmpresas(data.items);
+          setTodayIso(todaySaoPauloIso());
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Falha ao carregar empresas.");
+        }
+      } finally {
+        if (!cancelled) setBusy(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [screen, selectedFunc, selectedProductIds, productsReady]);
 
   async function onPickFile(file: File | undefined) {
     if (!file) return;
@@ -246,7 +415,15 @@ export default function App() {
       setSelectedFunc(null);
       setEmpresas([]);
       setQuery("");
-      await refreshFuncionarios();
+      selectionBootstrapped.current = false;
+      const catalog = await loadCatalog(true);
+      const ids =
+        catalog.default_selected_ids.length > 0
+          ? catalog.default_selected_ids
+          : catalog.items.map((p) => p.id);
+      setSelectedProductIds(ids);
+      selectionBootstrapped.current = true;
+      await refreshFuncionarios(undefined, ids);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro na importação.");
     } finally {
@@ -282,7 +459,15 @@ export default function App() {
       setSelectedFunc(null);
       setEmpresas([]);
       setQuery("");
-      await refreshFuncionarios();
+      selectionBootstrapped.current = false;
+      const catalog = await loadCatalog(true);
+      const ids =
+        catalog.default_selected_ids.length > 0
+          ? catalog.default_selected_ids
+          : catalog.items.map((p) => p.id);
+      setSelectedProductIds(ids);
+      selectionBootstrapped.current = true;
+      await refreshFuncionarios(undefined, ids);
       await refreshStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro na sincronização SGT.");
@@ -297,7 +482,7 @@ export default function App() {
     setError(null);
     setSelectedFunc(f);
     try {
-      const data = await fetchEmpresas(f.id);
+      const data = await fetchEmpresas(f.id, selectedProductIds);
       setEmpresas(data.items);
       setTodayIso(todaySaoPauloIso());
       setScreen("empresas");
@@ -318,6 +503,9 @@ export default function App() {
   const syncedLabel = formatSyncedAt(syncedAt);
   const sourceLabel =
     sourceKind === "sgt" ? "SGT" : sourceKind === "excel" ? "Excel" : null;
+  const activeProductNames = products
+    .filter((p) => selectedProductIds.includes(p.id))
+    .map((p) => p.nome);
 
   return (
     <div className="app-shell">
@@ -399,6 +587,24 @@ export default function App() {
         {error ? <div className="banner err">{error}</div> : null}
         {busy && !importing && !syncing ? <div className="banner info">Carregando…</div> : null}
 
+        {loaded && products.length > 0 ? (
+          <div className="filter-bar">
+            <ProductFilter
+              products={products}
+              selectedIds={selectedProductIds}
+              onChange={setSelectedProductIds}
+              disabled={importing || syncing}
+            />
+            <p className="filter-summary" aria-live="polite">
+              {selectedProductIds.length === 0
+                ? "Nenhum produto selecionado — nenhum atendimento será exibido."
+                : selectedProductIds.length === products.length
+                  ? "Filtro: todos os produtos disponíveis."
+                  : `Filtro ativo: ${activeProductNames.join(" · ")}`}
+            </p>
+          </div>
+        ) : null}
+
         {screen === "funcionarios" ? (
           <section className="panel plain">
             {!loaded ? (
@@ -429,7 +635,11 @@ export default function App() {
                 </div>
                 {funcionarios.length === 0 ? (
                   <div className="empty">
-                    <p>Nenhum funcionário encontrado com atendimentos Aceito/Em execução.</p>
+                    <p>
+                      {selectedProductIds.length === 0
+                        ? "Selecione ao menos um produto para ver responsáveis."
+                        : "Nenhum funcionário encontrado com atendimentos Aceito/Em execução nos produtos selecionados."}
+                    </p>
                   </div>
                 ) : (
                   <div className="card-grid employees">
@@ -463,7 +673,11 @@ export default function App() {
           <section className="panel plain">
             {empresas.length === 0 ? (
               <div className="empty">
-                <p>Este funcionário não possui empresas com atendimento Aceito/Em execução.</p>
+                <p>
+                  {selectedProductIds.length === 0
+                    ? "Selecione ao menos um produto para ver empresas e atendimentos."
+                    : "Este funcionário não possui empresas com atendimento Aceito/Em execução nos produtos selecionados."}
+                </p>
               </div>
             ) : (
               <div className="card-grid companies">
