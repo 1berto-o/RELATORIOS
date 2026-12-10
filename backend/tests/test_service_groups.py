@@ -328,3 +328,97 @@ def test_imported_product_keeps_original_name_and_groups(client, tmp_path: Path)
     item = next(p for p in items if p["id"] == catalog[MANUFATURA])
     assert item["nome"] == MANUFATURA
     assert {g["id"] for g in item["grupos"]} >= {"bp", "cpp"}
+
+
+def test_grupos_expose_projects_hierarchy_and_unclassified(client, tmp_path: Path):
+    rows = [
+        _row("BP1", MANUFATURA, "Ana Silva"),
+        _row("OUT1", "PRODUTO FORA DOS NOVE GRUPOS", "Ana Silva"),
+    ]
+    _import(client, tmp_path, rows)
+    data = client.get("/api/grupos").json()
+    assert data["hierarquia"].startswith("grupo > projeto")
+    assert data["atendimentos_nao_classificados"] >= 1
+    bp = next(g for g in data["items"] if g["id"] == "bp")
+    assert bp["papel"] == "especifico"
+    assert bp["parent_id"] == "cpp"
+    assert any(p["nome"] == MANUFATURA for p in bp["produtos"])
+    cpp = next(g for g in data["items"] if g["id"] == "cpp")
+    assert cpp["papel"] == "guarda_chuva"
+    assert cpp["parent_id"] is None
+
+
+def test_attendance_exposes_grupos_and_nao_classificado(client, tmp_path: Path):
+    rows = [
+        _row("BP1", MANUFATURA, "Ana Silva"),
+        _row("OUT1", "PRODUTO FORA DOS NOVE GRUPOS", "Bruno Costa"),
+    ]
+    catalog = _import(client, tmp_path, rows)
+    # Sem filtro de grupo: inclui também o não classificado.
+    ana = next(
+        f
+        for f in client.get("/api/funcionarios").json()["items"]
+        if f["nome"] == "Ana Silva"
+    )
+    empresas = client.get(f"/api/funcionarios/{ana['id']}/empresas").json()["items"]
+    bp_atd = next(
+        a
+        for e in empresas
+        for a in e["atendimentos"]
+        if a["atendimento_id"] == "BP1"
+    )
+    assert {g["id"] for g in bp_atd["grupos"]} >= {"bp", "cpp"}
+    assert bp_atd["nao_classificado"] is False
+
+    bruno = next(
+        f
+        for f in client.get("/api/funcionarios").json()["items"]
+        if f["nome"] == "Bruno Costa"
+    )
+    empresas_b = client.get(f"/api/funcionarios/{bruno['id']}/empresas").json()["items"]
+    out_atd = next(
+        a
+        for e in empresas_b
+        for a in e["atendimentos"]
+        if a["atendimento_id"] == "OUT1"
+    )
+    assert out_atd["grupos"] == []
+    assert out_atd["nao_classificado"] is True
+    assert catalog[MANUFATURA]
+
+
+def test_produtos_filter_by_grupo_uses_attendance_criteria(client, tmp_path: Path):
+    rows = [
+        _row("BP1", MANUFATURA, "Ana Silva"),
+        _row("SF1", SMART, "Ana Silva"),
+        _row(
+            "NEO1",
+            EE,
+            "Ana Silva",
+            titulo="CONSULTORIA EM EFICIENCIA ENERGETICA - CIMATEC NEOENERGIA",
+        ),
+    ]
+    catalog = _import(client, tmp_path, rows)
+    bp_items = client.get("/api/produtos", params=[("grupo", "bp")]).json()["items"]
+    bp_ids = {p["id"] for p in bp_items}
+    assert catalog[MANUFATURA] in bp_ids
+    assert catalog[SMART] not in bp_ids
+    neo_items = client.get(
+        "/api/produtos", params=[("grupo", "neoenergia_cimatec")]
+    ).json()["items"]
+    assert {p["id"] for p in neo_items} == {catalog[EE]}
+
+
+def test_status_reports_hierarchy_and_unclassified(client, tmp_path: Path):
+    _import(
+        client,
+        tmp_path,
+        [
+            _row("BP1", MANUFATURA, "Ana Silva"),
+            _row("OUT1", "PRODUTO FORA DOS NOVE GRUPOS", "Ana Silva"),
+        ],
+    )
+    st = client.get("/api/status").json()
+    assert st["hierarquia"].startswith("grupo > projeto")
+    assert st["atendimentos_nao_classificados"] >= 1
+    assert st["produtos_com_atendimento"] >= 1

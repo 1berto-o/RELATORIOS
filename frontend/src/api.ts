@@ -149,6 +149,7 @@ export type Produto = {
   source?: string;
   /** Grupos oficiais associados; o nome do projeto permanece em `nome`. */
   grupos?: ProdutoGrupo[];
+  multi_grupo?: boolean;
 };
 
 export type ProdutosResp = {
@@ -160,6 +161,14 @@ export type ProdutosResp = {
   items: Produto[];
 };
 
+export type GrupoProduto = {
+  id: string;
+  nome: string;
+  atendimentos_count: number;
+  multi_grupo?: boolean;
+  grupo_ids?: string[];
+};
+
 export type GrupoServico = {
   id: string;
   nome: string;
@@ -167,12 +176,18 @@ export type GrupoServico = {
   confianca: string;
   criterio: string;
   atendimentos_count: number;
+  parent_id?: string | null;
+  papel?: string;
+  produtos?: GrupoProduto[];
+  produtos_count?: number;
 };
 
 export type GruposResp = {
   loaded: boolean;
   source_kind?: string | null;
   default_selected_ids: string[];
+  hierarquia?: string;
+  atendimentos_nao_classificados?: number;
   combinacao?: {
     grupos: string;
     produtos: string;
@@ -197,6 +212,8 @@ export type AtendimentoPrazo = {
   ultimo_consultor_id?: string | null;
   ultimo_consultor_nome?: string | null;
   participantes?: Array<{ id: string; nome: string }>;
+  grupos?: ProdutoGrupo[];
+  nao_classificado?: boolean;
   prazo: PrazoInfo;
 };
 
@@ -218,6 +235,10 @@ export type StatusResp = {
   synced_at?: string | null;
   stats: Record<string, number>;
   funcionarios: number;
+  produtos?: number;
+  produtos_com_atendimento?: number;
+  atendimentos_nao_classificados?: number;
+  hierarquia?: string;
   sgt_configured?: boolean;
   shared_memory?: boolean;
   note?: string;

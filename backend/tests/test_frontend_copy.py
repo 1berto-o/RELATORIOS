@@ -14,8 +14,10 @@ def test_app_tsx_without_redundant_copy():
     assert "Ver empresas em execução" not in content
     assert "Nenhuma planilha carregada — importe o Excel para consultar." not in content
 
-    # Título da primeira tela e importação permanecem; título da 2ª tela removido.
-    assert "Responsáveis estimados" in content
+    # Hierarquia gerencial e importação permanecem; título da 2ª tela removido.
+    assert "Grupo → Projeto → Consultor" in content
+    assert "group-project-map" in content
+    assert "project-chip" in content
     assert 'Empresas em execução"' not in content
     assert ">Empresas em execução<" not in content
     assert "Importar planilha Excel" in content
@@ -28,3 +30,5 @@ def test_app_tsx_without_redundant_copy():
     assert "Pesquisar projeto ou grupo..." in content
     assert 'className="meta-label">Projeto<' in content or ">Projeto<" in content
     assert "product-option-groups" in content
+    assert "a.grupos" in content
+    assert "nao_classificado" in content

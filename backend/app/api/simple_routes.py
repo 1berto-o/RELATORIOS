@@ -15,10 +15,13 @@ from app.services.product_catalog import default_selected_ids
 from app.services.service_groups import (
     SERVICE_GROUPS,
     count_attendances_for_group,
+    count_unclassified_attendances,
     default_selected_group_ids,
     group_to_dict,
+    groups_for_attendance,
     known_group_ids,
     product_with_groups_dict,
+    products_for_group,
 )
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
 from app.services.sgt_sync import sync_from_sgt
@@ -45,8 +48,17 @@ _XLSX_MAGIC = b"PK"  # ZIP container used by .xlsx
 _import_lock = Lock()
 
 
-def _serialize_attendance(a: AttendanceDetail, *, today: date | None = None) -> dict:
+def _serialize_attendance(
+    a: AttendanceDetail,
+    *,
+    today: date | None = None,
+    products_by_id: dict | None = None,
+) -> dict:
     prazo = compute_deadline(a.data_execucao, a.porte, today=today)
+    grupos = [
+        {"id": g.id, "nome": g.nome}
+        for g in groups_for_attendance(a, products_by_id=products_by_id)
+    ]
     return {
         "atendimento_id": a.atendimento_id,
         "porte": a.porte or "Não informado",
@@ -65,12 +77,22 @@ def _serialize_attendance(a: AttendanceDetail, *, today: date | None = None) -> 
         "ultimo_consultor_id": a.ultimo_consultor_id or a.responsavel_estimado_id,
         "ultimo_consultor_nome": a.ultimo_consultor_nome or a.responsavel_estimado_nome,
         "participantes": [{"id": p.id, "nome": p.nome} for p in a.participantes],
+        "grupos": grupos,
+        "nao_classificado": len(grupos) == 0,
         "prazo": prazo,
     }
 
 
-def _serialize_company(c: CompanyCard, *, today: date | None = None) -> dict:
-    atendimentos = [_serialize_attendance(a, today=today) for a in c.atendimentos]
+def _serialize_company(
+    c: CompanyCard,
+    *,
+    today: date | None = None,
+    products_by_id: dict | None = None,
+) -> dict:
+    atendimentos = [
+        _serialize_attendance(a, today=today, products_by_id=products_by_id)
+        for a in c.atendimentos
+    ]
     return {
         "company_key": c.company_key,
         "nome": c.nome,
@@ -167,6 +189,14 @@ def health() -> dict:
 @router.get("/status")
 def status(settings: Settings = Depends(get_settings)) -> dict:
     state = get_state()
+    products = products_by_id_map(state)
+    nao_classificados = (
+        count_unclassified_attendances(
+            state.companies_by_employee, products_by_id=products
+        )
+        if state.source_filename
+        else 0
+    )
     payload = {
         "loaded": bool(state.source_filename),
         "source_filename": state.source_filename,
@@ -175,6 +205,9 @@ def status(settings: Settings = Depends(get_settings)) -> dict:
         "stats": state.stats,
         "funcionarios": len(state.employees),
         "produtos": len(state.products),
+        "produtos_com_atendimento": sum(1 for p in state.products if p.atendimentos_count > 0),
+        "atendimentos_nao_classificados": nao_classificados,
+        "hierarquia": "grupo > projeto > consultor > empresa > atendimento",
         "sgt_configured": settings.has_sgt_token,
         "shared_memory": True,
         "single_instance_required": True,
@@ -182,6 +215,7 @@ def status(settings: Settings = Depends(get_settings)) -> dict:
             "Os dados ficam em memória e são compartilhados por todos os visitantes. "
             "Filtros de grupos e produtos são por navegador e não alteram o estado global. "
             "Grupos usam união; combinação com produtos usa interseção. "
+            "Navegação gerencial recomendada: Grupo → Projeto → Consultor → Empresa → Atendimento. "
             "A sincronização SGT é operação única do sistema. "
             "Manter uma única instância do backend. "
             "Reinício da API exige nova importação Excel ou sincronização SGT."
@@ -192,21 +226,41 @@ def status(settings: Settings = Depends(get_settings)) -> dict:
 
 
 @router.get("/produtos")
-def list_produtos() -> dict:
+def list_produtos(
+    grupo: list[str] | None = Query(default=None),
+) -> dict:
     """Catálogo de produtos com pelo menos um atendimento elegível.
 
     Produtos com zero atendimentos permanecem no estado interno/classificação,
     mas não entram na listagem da UI. Cada item expõe o nome original do SGT e
-    os grupos oficiais associados (podem ser vários).
+    os grupos oficiais associados (podem ser vários). Query opcional `grupo`
+    restringe aos projetos com atendimentos nesses grupos (união).
     """
     state = get_state()
+    selected_groups = _parse_group_filter(grupo)
+    products_by_id = products_by_id_map(state)
     visible = [p for p in state.products if p.atendimentos_count > 0]
+    if selected_groups is not None:
+        if len(selected_groups) == 0:
+            visible = []
+        else:
+            allowed: set[str] = set()
+            for gid in selected_groups:
+                for item in products_for_group(
+                    gid,
+                    state.products,
+                    state.companies_by_employee,
+                    products_by_id=products_by_id,
+                ):
+                    allowed.add(str(item["id"]))
+            visible = [p for p in visible if p.id in allowed]
     return {
         "loaded": bool(state.source_filename),
         "source_kind": state.source_kind,
         "source": "integracao-produto-nacional" if state.source_kind == "sgt" else "planilha",
         "source_endpoint_referencia": "/integracao-produto-nacional",
         "default_selected_ids": default_selected_ids(visible),
+        "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
         "items": [product_with_groups_dict(p) for p in visible],
         **sync_status_payload(),
     }
@@ -214,29 +268,43 @@ def list_produtos() -> dict:
 
 @router.get("/grupos")
 def list_grupos() -> dict:
-    """Nove grupos de serviços confirmados pelo cliente."""
+    """Nove grupos oficiais com projetos e hierarquia gerencial."""
     state = get_state()
     products = products_by_id_map(state)
-    items = [
-        group_to_dict(
-            g,
-            atendimentos_count=count_attendances_for_group(
-                state.companies_by_employee,
-                g.id,
-                products_by_id=products,
-            ),
+    items = []
+    for g in SERVICE_GROUPS:
+        produtos = products_for_group(
+            g.id,
+            state.products,
+            state.companies_by_employee,
+            products_by_id=products,
         )
-        for g in SERVICE_GROUPS
-    ]
+        items.append(
+            group_to_dict(
+                g,
+                atendimentos_count=count_attendances_for_group(
+                    state.companies_by_employee,
+                    g.id,
+                    products_by_id=products,
+                ),
+                produtos=produtos,
+            )
+        )
     return {
         "loaded": bool(state.source_filename),
         "source_kind": state.source_kind,
         "default_selected_ids": default_selected_group_ids(),
+        "hierarquia": "grupo > projeto > consultor > empresa > atendimento",
         "combinacao": {
             "grupos": "uniao",
             "produtos": "intersecao_com_grupos",
             "selecao_vazia": "nenhum_atendimento",
         },
+        "atendimentos_nao_classificados": count_unclassified_attendances(
+            state.companies_by_employee, products_by_id=products
+        )
+        if state.source_filename
+        else 0,
         "items": items,
         **sync_status_payload(),
     }
@@ -401,11 +469,12 @@ def list_empresas(
         raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
     selected = _parse_product_filter(produto)
     selected_groups = _parse_group_filter(grupo)
+    products = products_by_id_map(state)
     companies = filter_companies_for_view(
         state.companies_by_employee.get(employee_id, []),
         selected_group_ids=selected_groups,
         selected_product_ids=selected,
-        products_by_id=products_by_id_map(state),
+        products_by_id=products,
     )
     today = today_sao_paulo()
     return {
@@ -419,5 +488,7 @@ def list_empresas(
         "timezone": "America/Sao_Paulo",
         "produto_ids": sorted(selected) if selected is not None else None,
         "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
-        "items": [_serialize_company(c, today=today) for c in companies],
+        "items": [
+            _serialize_company(c, today=today, products_by_id=products) for c in companies
+        ],
     }

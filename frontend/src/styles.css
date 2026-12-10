@@ -240,6 +240,114 @@ input {
   align-items: flex-start;
 }
 
+.manager-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 1rem;
+  align-items: center;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 88%, var(--brand) 12%);
+  color: var(--ink);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.manager-strip-warn {
+  color: #8a4b00;
+}
+
+.group-project-map {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.group-project-block {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  padding: 0.7rem 0.85rem;
+}
+
+.group-project-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.85rem;
+  align-items: baseline;
+  margin-bottom: 0.55rem;
+}
+
+.group-project-head strong {
+  font-size: 0.92rem;
+  color: var(--brand-deep);
+}
+
+.group-project-head span {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.group-project-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.project-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #f7f8fa;
+  color: var(--ink);
+  padding: 0.35rem 0.7rem;
+  cursor: pointer;
+  font: inherit;
+}
+
+.project-chip:hover:not(:disabled) {
+  border-color: var(--brand);
+}
+
+.project-chip.active {
+  background: color-mix(in srgb, var(--brand) 14%, #fff);
+  border-color: var(--brand);
+}
+
+.project-chip.multi.active {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 35%, transparent);
+}
+
+.project-chip:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.project-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(52vw, 280px);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.project-chip-count {
+  flex: 0 0 auto;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
 .product-filter {
   position: relative;
   width: fit-content;

@@ -295,6 +295,31 @@ SERVICE_GROUPS: tuple[ServiceGroupDef, ...] = (
 GROUPS_BY_ID: dict[str, ServiceGroupDef] = {g.id: g for g in SERVICE_GROUPS}
 DEFAULT_SELECTED_GROUP_IDS: tuple[str, ...] = ("bp",)
 
+# Hierarquia gerencial declarativa (não altera a álgebra de filtros).
+# CPP é guarda-chuva de B+P, Construção, Potencializee e Neoenergia/Cimatec.
+GROUP_PARENT_ID: dict[str, str | None] = {
+    "construcao": "cpp",
+    "cpp": None,
+    "bp": "cpp",
+    "potencializee": "cpp",
+    "neoenergia_cimatec": "cpp",
+    "ensaios": None,
+    "alianca_educacional": None,
+    "legis_normas": None,
+    "smart_factory": None,
+}
+GROUP_ROLE: dict[str, str] = {
+    "construcao": "especifico",
+    "cpp": "guarda_chuva",
+    "bp": "especifico",
+    "potencializee": "especifico",
+    "neoenergia_cimatec": "especifico",
+    "ensaios": "especifico",
+    "alianca_educacional": "especifico",
+    "legis_normas": "especifico",
+    "smart_factory": "especifico",
+}
+
 
 def known_group_ids() -> set[str]:
     return set(GROUPS_BY_ID)
@@ -509,23 +534,134 @@ def groups_for_product(product: ProductInfo) -> list[ServiceGroupDef]:
     return matched
 
 
+def groups_for_attendance(
+    attendance: AttendanceDetail,
+    *,
+    products_by_id: dict[str, ProductInfo] | None = None,
+) -> list[ServiceGroupDef]:
+    """Grupos oficiais do atendimento (critérios completos, inclusive título)."""
+    return [
+        group
+        for group in SERVICE_GROUPS
+        if attendance_matches_group(attendance, group, products_by_id=products_by_id)
+    ]
+
+
+def iter_unique_attendances(
+    companies_by_employee: dict[str, list[CompanyCard]],
+) -> Iterable[AttendanceDetail]:
+    seen: set[str] = set()
+    for companies in companies_by_employee.values():
+        for company in companies:
+            for attendance in company.atendimentos:
+                if attendance.atendimento_id in seen:
+                    continue
+                seen.add(attendance.atendimento_id)
+                yield attendance
+
+
+def count_unclassified_attendances(
+    companies_by_employee: dict[str, list[CompanyCard]],
+    *,
+    products_by_id: dict[str, ProductInfo] | None = None,
+) -> int:
+    """Atendimentos elegíveis que não caem em nenhum dos nove grupos."""
+    total = 0
+    for attendance in iter_unique_attendances(companies_by_employee):
+        if not groups_for_attendance(attendance, products_by_id=products_by_id):
+            total += 1
+    return total
+
+
+def products_for_group(
+    group_id: str,
+    products: list[ProductInfo],
+    companies_by_employee: dict[str, list[CompanyCard]],
+    *,
+    products_by_id: dict[str, ProductInfo] | None = None,
+    include_zero: bool = False,
+) -> list[dict]:
+    """Projetos com atendimentos no grupo (contagem por critérios reais de atendimento)."""
+    group = GROUPS_BY_ID.get(group_id)
+    if not group:
+        return []
+    by_id = products_by_id or {p.id: p for p in products}
+    counts: dict[str, int] = {}
+    for attendance in iter_unique_attendances(companies_by_employee):
+        if not attendance_matches_group(attendance, group, products_by_id=by_id):
+            continue
+        pid = attendance.produto_id
+        if not pid:
+            continue
+        counts[pid] = counts.get(pid, 0) + 1
+
+    catalog = {p.id: p for p in products}
+    items: list[dict] = []
+    candidate_ids = set(counts)
+    if include_zero:
+        for product in products:
+            if group.id in {"neoenergia_cimatec", "alianca_educacional"}:
+                if product.id in group.product_ids:
+                    candidate_ids.add(product.id)
+            elif group in groups_for_product(product):
+                candidate_ids.add(product.id)
+
+    for pid in candidate_ids:
+        product = catalog.get(pid) or by_id.get(pid)
+        if product is None:
+            # Atendimento com produto fora do catálogo visível: sintetiza entrada.
+            items.append(
+                {
+                    "id": pid,
+                    "nome": f"Produto {pid}",
+                    "atendimentos_count": counts.get(pid, 0),
+                    "multi_grupo": False,
+                    "grupo_ids": [group_id],
+                }
+            )
+            continue
+        count = counts.get(pid, 0)
+        if count <= 0 and not include_zero:
+            continue
+        group_defs = groups_for_product(product)
+        items.append(
+            {
+                "id": product.id,
+                "nome": product.nome,
+                "atendimentos_count": count,
+                "multi_grupo": len(group_defs) > 1,
+                "grupo_ids": [g.id for g in group_defs],
+            }
+        )
+    items.sort(key=lambda x: (-int(x["atendimentos_count"]), str(x["nome"])))
+    return items
+
+
 def group_to_dict(
     group: ServiceGroupDef,
     *,
     atendimentos_count: int = 0,
+    produtos: list[dict] | None = None,
 ) -> dict:
-    return {
+    payload = {
         "id": group.id,
         "nome": group.nome,
         "product_ids": sorted(group.product_ids, key=lambda x: int(x) if x.isdigit() else x),
         "confianca": group.confianca,
         "criterio": group.criterio,
         "atendimentos_count": atendimentos_count,
+        "parent_id": GROUP_PARENT_ID.get(group.id),
+        "papel": GROUP_ROLE.get(group.id, "especifico"),
     }
+    if produtos is not None:
+        payload["produtos"] = produtos
+        payload["produtos_count"] = len(produtos)
+    return payload
 
 
 def product_with_groups_dict(product: ProductInfo) -> dict:
     """Serializa o produto preservando o nome original e anexando os grupos."""
+    groups = groups_for_product(product)
     payload = {
         "id": product.id,
         "nome": product.nome,
@@ -535,6 +671,7 @@ def product_with_groups_dict(product: ProductInfo) -> dict:
         "categoria": product.categoria,
         "atendimentos_count": product.atendimentos_count,
         "source": product.source,
-        "grupos": [{"id": g.id, "nome": g.nome} for g in groups_for_product(product)],
+        "grupos": [{"id": g.id, "nome": g.nome} for g in groups],
+        "multi_grupo": len(groups) > 1,
     }
     return payload
