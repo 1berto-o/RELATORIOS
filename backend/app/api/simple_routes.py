@@ -25,7 +25,7 @@ from app.services.service_groups import (
     product_with_groups_dict,
     products_for_group,
 )
-from app.services.consultant_cards import build_consultant_cards
+from app.services.consultant_cards import API_BUILD_ID, build_consultant_cards
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
 from app.services.sgt_sync import sync_from_sgt
 from app.services.simple_excel import load_workbook_bytes
@@ -188,7 +188,23 @@ def _run_sgt_sync_job(settings: Settings) -> None:
 @router.get("/health")
 def health() -> dict:
     """Health check público, sem dados da planilha."""
-    return {"status": "ok"}
+    return {"status": "ok", "api_build": API_BUILD_ID}
+
+
+@router.get("/meta")
+def meta() -> dict:
+    """Versão e capacidades — usado para validar deploy."""
+    import os
+
+    return {
+        "api_build": API_BUILD_ID,
+        "git_commit": os.getenv("RENDER_GIT_COMMIT"),
+        "features": {
+            "funcionarios_catalogo": True,
+            "funcionarios_cards": True,
+            "carga_diaria": True,
+        },
+    }
 
 
 @router.get("/status")
@@ -227,6 +243,7 @@ def status(settings: Settings = Depends(get_settings)) -> dict:
         ),
     }
     payload.update(sync_status_payload())
+    payload["api_build"] = API_BUILD_ID
     return payload
 
 

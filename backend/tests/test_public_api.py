@@ -8,7 +8,9 @@ from openpyxl import Workbook
 def test_health_is_public_and_minimal(client):
     resp = client.get("/api/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok"}
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert "api_build" in body
 
 
 def test_consulta_and_import_without_auth(client, tmp_path: Path):

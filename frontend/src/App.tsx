@@ -654,7 +654,6 @@ export default function App() {
               card_id: f.id,
               employee_id: f.id,
               employee_nome: f.nome,
-              initials: f.nome.slice(0, 2).toUpperCase(),
               sem_consultor: f.sem_consultor,
               segment_type: "projeto",
               segment_id: null,
@@ -663,9 +662,9 @@ export default function App() {
               segment_total: null,
               atendimentos_count: 0,
               empresas_count: f.empresas_count,
-              grupos: [],
               horas_apropriadas: null,
               horas_status: "unavailable",
+              carga_diaria: null,
             }))
           );
           setCardsSummary(null);
@@ -1403,63 +1402,47 @@ export default function App() {
                           )
                         }
                       >
-                        <div className="consultant-card-head">
-                          <span
-                            className="consultant-avatar"
-                            aria-hidden
-                            title={card.employee_nome}
-                          >
-                            {card.initials}
-                          </span>
-                          <div className="consultant-head-text">
-                            <span className="consultant-name">{card.employee_nome}</span>
-                            {card.segment_total && card.segment_total > 1 ? (
-                              <span className="consultant-segment-badge">
-                                Recorte {card.segment_index}/{card.segment_total}
-                              </span>
-                            ) : null}
-                            <span className="consultant-segment-label">{card.segment_label}</span>
-                          </div>
+                        <div className="consultant-card-top">
+                          <span className="consultant-name">{card.employee_nome}</span>
+                          {card.segment_total && card.segment_total > 1 ? (
+                            <span className="consultant-segment-hint">
+                              Mesma pessoa · recorte {card.segment_index}/{card.segment_total}
+                            </span>
+                          ) : null}
+                          {card.segment_total && card.segment_total > 1 ? (
+                            <span className="consultant-project">{card.segment_label}</span>
+                          ) : null}
                         </div>
-                        <dl className="consultant-metrics">
-                          <div>
-                            <dt>Horas apropriadas</dt>
-                            <dd>
-                              {card.horas_status === "calculated" ||
-                              card.horas_status === "partial" ? (
-                                <>
-                                  {formatHorasApropriadas(card.horas_apropriadas)}
-                                  {card.horas_status === "partial" ? (
-                                    <span className="metric-partial"> · parcial</span>
-                                  ) : null}
-                                </>
-                              ) : (
-                                <span className="metric-unavailable">
-                                  {horasStatusLabel(card.horas_status, sourceKind)}
-                                </span>
-                              )}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>Atendimentos</dt>
-                            <dd>{card.atendimentos_count}</dd>
-                          </div>
-                          <div>
-                            <dt>Empresas</dt>
-                            <dd>{card.empresas_count}</dd>
-                          </div>
-                        </dl>
-                        {card.grupos.length > 0 ? (
-                          <ul className="consultant-groups" aria-label="Grupos relacionados">
-                            {card.grupos.slice(0, 3).map((g) => (
-                              <li key={g.id}>{g.nome}</li>
-                            ))}
-                            {card.grupos.length > 3 ? (
-                              <li className="consultant-groups-more">
-                                +{card.grupos.length - 3} grupos
-                              </li>
-                            ) : null}
-                          </ul>
+                        <div className="consultant-hours-main">
+                          {card.horas_status === "calculated" ||
+                          card.horas_status === "partial" ? (
+                            <span className="consultant-hours-value">
+                              {formatHorasApropriadas(card.horas_apropriadas)} h
+                              <span className="consultant-hours-caption">
+                                {" "}
+                                apropriadas
+                                {card.horas_status === "partial" ? " (parcial)" : ""}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="consultant-hours-unavailable">
+                              {horasStatusLabel(card.horas_status, sourceKind)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="consultant-meta">
+                          {card.atendimentos_count}{" "}
+                          {card.atendimentos_count === 1 ? "atendimento" : "atendimentos"}
+                        </p>
+                        {card.carga_diaria &&
+                        (card.carga_diaria.situacao === "atencao" ||
+                          card.carga_diaria.situacao === "excesso") ? (
+                          <p
+                            className={`consultant-daily consultant-daily-${card.carga_diaria.situacao}`}
+                            role="status"
+                          >
+                            {card.carga_diaria.label}
+                          </p>
                         ) : null}
                       </button>
                     ))}

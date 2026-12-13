@@ -116,7 +116,19 @@ Alternativa: blueprint `render.yaml` na raiz.
 ## 6. Testar
 
 1. Abrir o Worker — deve ir direto à interface (sem login).
-2. `GET /api/health` → `{"status":"ok"}`.
+2. `GET /api/health` → `{"status":"ok","api_build":"…"}`.
+3. `GET /api/meta` → `features.funcionarios_cards` e `funcionarios_catalogo` em `true`.
+4. `GET /api/funcionarios/cards` e `/api/funcionarios/catalogo` → **200** (não 404).
+
+Após deploy que reinicia o serviço, executar **Sincronizar SGT** na UI (ou `POST /api/sync/sgt`) para repopular `production_launches` e horas/carga diária.
+
+## 6.1 Render — deploy não refletiu o Git
+
+Se `main` no GitHub estiver à frente e as rotas novas continuarem em 404:
+
+- Confirmar no Dashboard que o serviço aponta para `1berto-o/RELATORIOS`, branch `main`, Root Directory `backend`.
+- Disparar **Manual Deploy** → **Clear build cache** (deploy).
+- Validar `GET /api/meta` antes de considerar o backend atualizado.
 3. Importar um `.xlsx`.
 4. Listar funcionários e empresas em execução.
 

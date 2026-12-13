@@ -118,11 +118,17 @@ export type Funcionario = {
   sem_consultor?: boolean;
 };
 
+export type CargaDiaria = {
+  data: string;
+  horas: number | null;
+  situacao: "normal" | "atencao" | "excesso" | "sem_lancamentos";
+  label: string;
+};
+
 export type ConsultantCard = {
   card_id: string;
   employee_id: string;
   employee_nome: string;
-  initials: string;
   sem_consultor?: boolean;
   segment_type: string;
   segment_id: string | null;
@@ -131,11 +137,10 @@ export type ConsultantCard = {
   segment_total: number | null;
   atendimentos_count: number;
   empresas_count: number;
-  grupos: { id: string; nome: string }[];
   horas_apropriadas: number | null;
   horas_status: string;
   horas_fonte?: string | null;
-  horas_label?: string;
+  carga_diaria?: CargaDiaria | null;
 };
 
 export type ConsultantCardsSummary = {

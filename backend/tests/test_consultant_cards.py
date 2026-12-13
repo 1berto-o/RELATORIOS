@@ -50,7 +50,7 @@ def test_segmentation_two_cards_same_person():
     assert joao[0]["segment_total"] == 2
     assert joao[0]["segment_index"] == 1
     assert joao[1]["segment_index"] == 2
-    assert joao[0]["initials"] == joao[1]["initials"] == "JS"
+    assert joao[0]["carga_diaria"] is not None
     hours = sorted(c["horas_apropriadas"] for c in joao)
     assert hours == [3.0, 5.0]
 
@@ -87,6 +87,14 @@ def test_excel_source_hours_unavailable():
     assert payload["items"]
     assert all(i["horas_status"] == "unavailable" for i in payload["items"])
     assert payload["summary"]["horas_status"] == "unavailable"
+
+
+def test_api_meta_lists_features(client: TestClient):
+    res = client.get("/api/meta")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["features"]["funcionarios_cards"] is True
+    assert body["features"]["carga_diaria"] is True
 
 
 def test_api_funcionarios_cards(client: TestClient):
