@@ -8,6 +8,7 @@ from typing import Any
 
 from app.services.parsing import normalize_name
 from app.services.product_catalog import ProductInfo
+from app.services.producao_hours import ProductionLaunch
 
 
 STATUS_EM_EXECUCAO = "Aceito/Em execução"
@@ -72,6 +73,8 @@ class AppState:
     company_index: dict[tuple[str, str], CompanyCard] = field(default_factory=dict)
     products: list[ProductInfo] = field(default_factory=list)
     stats: dict[str, Any] = field(default_factory=dict)
+    production_launches: list[ProductionLaunch] = field(default_factory=list)
+    colab_id_to_employee_id: dict[str, str] = field(default_factory=dict)
 
 
 _lock = RLock()

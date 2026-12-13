@@ -25,6 +25,7 @@ from app.services.service_groups import (
     product_with_groups_dict,
     products_for_group,
 )
+from app.services.consultant_cards import build_consultant_cards
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
 from app.services.sgt_sync import sync_from_sgt
 from app.services.simple_excel import load_workbook_bytes
@@ -462,6 +463,34 @@ def list_funcionarios_catalogo() -> dict:
         "loaded": bool(state.source_filename),
         "source_kind": state.source_kind,
         "items": items,
+        **sync_status_payload(),
+    }
+
+
+@router.get("/funcionarios/cards")
+def list_consultant_cards(
+    q: str | None = None,
+    produto: list[str] | None = Query(default=None),
+    grupo: list[str] | None = Query(default=None),
+) -> dict:
+    """Cards segmentados por projeto com horas apropriadas (lançamentos SGT)."""
+    state = get_state()
+    selected = _parse_product_filter(produto)
+    selected_groups = _parse_group_filter(grupo)
+    payload = build_consultant_cards(
+        state,
+        selected_group_ids=selected_groups,
+        selected_product_ids=selected,
+        query=q,
+    )
+    return {
+        "loaded": bool(state.source_filename),
+        "source_filename": state.source_filename,
+        "source_kind": state.source_kind,
+        "synced_at": state.synced_at,
+        "produto_ids": sorted(selected) if selected is not None else None,
+        "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
+        **payload,
         **sync_status_payload(),
     }
 

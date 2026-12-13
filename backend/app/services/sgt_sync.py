@@ -15,6 +15,10 @@ from app.services.product_catalog import (
     parse_produto_nacional_row,
     product_id_str,
 )
+from app.services.producao_hours import (
+    build_colab_id_to_employee_id,
+    build_production_launches,
+)
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
 from app.services.simple_store import (
     STATUS_EM_EXECUCAO,
@@ -560,6 +564,9 @@ def build_app_state_from_sgt(
         if p.atendimentos_count > 0 or p.isativo is not False
     ]
 
+    production_launches = build_production_launches(producao)
+    colab_id_to_employee_id = build_colab_id_to_employee_id(colab_by_id)
+
     synced_at = datetime.now(timezone.utc).isoformat()
     return AppState(
         source_filename=source_label,
@@ -569,6 +576,8 @@ def build_app_state_from_sgt(
         companies_by_employee=companies_by_employee,
         company_index=company_index,
         products=catalog,
+        production_launches=production_launches,
+        colab_id_to_employee_id=colab_id_to_employee_id,
         stats={
             "funcionarios": len([e for e in employee_cards if e.id != UNASSIGNED_EMPLOYEE_ID]),
             "atendimentos_em_execucao": len(eligible),

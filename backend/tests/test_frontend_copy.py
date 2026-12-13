@@ -14,8 +14,13 @@ def test_app_tsx_without_redundant_copy():
     assert "Ver empresas em execução" not in content
     assert "Nenhuma planilha carregada — importe o Excel para consultar." not in content
 
-    # Hierarquia gerencial e importação permanecem; título da 2ª tela removido.
-    assert "Grupo → Projeto → Consultor" in content
+    assert "Hierarquia gerencial: grupos oficiais" not in content
+    assert "Limpar filtros" in content
+    assert "restaura grupos e projetos iniciais" not in content
+    assert "Listagem e contagens usam o mesmo conjunto elegível" not in content
+    assert "Grupos: todos (união)" not in content
+    assert "consultant-card" in content
+    assert "Consultores" in content
     assert "group-project-map" in content
     assert "project-chip" in content
     assert 'Empresas em execução"' not in content

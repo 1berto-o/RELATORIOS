@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  fetchConsultantCards,
   fetchEmpresas,
   fetchFuncionarios,
   fetchFuncionariosCatalogo,
@@ -10,6 +11,8 @@ import {
   syncSgt,
   waitForSgtSync,
   type AtendimentoPrazo,
+  type ConsultantCard,
+  type ConsultantCardsSummary,
   type EmpresaCard,
   type Funcionario,
   type GrupoServico,
@@ -50,6 +53,19 @@ function formatCnpj(value: string): string {
   const digits = value.replace(/\D/g, "");
   if (digits.length !== 14) return value;
   return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`;
+}
+
+function formatHorasApropriadas(value: number | null): string {
+  if (value == null) return "—";
+  return value.toLocaleString("pt-BR", { maximumFractionDigits: 2, minimumFractionDigits: 0 });
+}
+
+function horasStatusLabel(status: string, sourceKind: string | null): string {
+  if (status === "calculated") return "Produção apropriada (SGT)";
+  if (status === "partial") return "Parcial — alguns lançamentos sem quantidade";
+  if (status === "no_launches") return "Sem lançamentos de produção no escopo";
+  if (sourceKind === "excel") return "Indisponível na importação Excel";
+  return "Indisponível";
 }
 
 function statusClass(status: string): string {
@@ -482,6 +498,9 @@ export default function App() {
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([]);
+  const [consultantCards, setConsultantCards] = useState<ConsultantCard[]>([]);
+  const [cardsSummary, setCardsSummary] = useState<ConsultantCardsSummary | null>(null);
+  const [viewSegmentProductId, setViewSegmentProductId] = useState<string | null>(null);
   const [employeeCatalog, setEmployeeCatalog] = useState<Funcionario[]>([]);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
   const [products, setProducts] = useState<Produto[]>([]);
@@ -587,17 +606,70 @@ export default function App() {
             : (rawProducts ?? []).filter((id) => allowed.has(id));
         // Envia q ao backend (empresa/atendimento). Se a API antiga não achar
         // por acento, faz fallback: lista no escopo + fold local no nome.
-        let data = await fetchFuncionarios(q, pIds, gIds);
-        let items = data.items;
         const needle = foldSearchText(q ?? "");
-        if (needle && items.length === 0) {
-          data = await fetchFuncionarios(undefined, pIds, gIds);
-          items = data.items.filter((e) => textMatchesQuery(e.nome, needle));
+        let cardsLoaded = false;
+        try {
+          let cardData = await fetchConsultantCards(q, pIds, gIds);
+          if (needle && cardData.items.length === 0) {
+            cardData = await fetchConsultantCards(undefined, pIds, gIds);
+            cardData = {
+              ...cardData,
+              items: cardData.items.filter((c) => textMatchesQuery(c.employee_nome, needle)),
+            };
+          }
+          setConsultantCards(cardData.items);
+          setCardsSummary(cardData.summary);
+          setLoaded(cardData.loaded);
+          setSourceKind(cardData.source_kind ?? null);
+          setSyncedAt(cardData.synced_at ?? null);
+          const byEmployee = new Map<string, Funcionario>();
+          for (const card of cardData.items) {
+            const prev = byEmployee.get(card.employee_id);
+            const empresas = (prev?.empresas_count ?? 0) + card.empresas_count;
+            byEmployee.set(card.employee_id, {
+              id: card.employee_id,
+              nome: card.employee_nome,
+              empresas_count: empresas,
+              sem_consultor: card.sem_consultor,
+            });
+          }
+          setFuncionarios([...byEmployee.values()]);
+          cardsLoaded = true;
+        } catch {
+          /* fallback abaixo */
         }
-        setLoaded(data.loaded);
-        setSourceKind(data.source_kind ?? null);
-        setSyncedAt(data.synced_at ?? null);
-        setFuncionarios(items);
+        if (!cardsLoaded) {
+          let data = await fetchFuncionarios(q, pIds, gIds);
+          let items = data.items;
+          if (needle && items.length === 0) {
+            data = await fetchFuncionarios(undefined, pIds, gIds);
+            items = data.items.filter((e) => textMatchesQuery(e.nome, needle));
+          }
+          setLoaded(data.loaded);
+          setSourceKind(data.source_kind ?? null);
+          setSyncedAt(data.synced_at ?? null);
+          setFuncionarios(items);
+          setConsultantCards(
+            items.map((f) => ({
+              card_id: f.id,
+              employee_id: f.id,
+              employee_nome: f.nome,
+              initials: f.nome.slice(0, 2).toUpperCase(),
+              sem_consultor: f.sem_consultor,
+              segment_type: "projeto",
+              segment_id: null,
+              segment_label: "Visão geral",
+              segment_index: null,
+              segment_total: null,
+              atendimentos_count: 0,
+              empresas_count: f.empresas_count,
+              grupos: [],
+              horas_apropriadas: null,
+              horas_status: "unavailable",
+            }))
+          );
+          setCardsSummary(null);
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : "Falha ao carregar funcionários.");
       } finally {
@@ -742,13 +814,30 @@ export default function App() {
         setBusy(true);
         try {
           const q = query.trim() || undefined;
+          let productScope = employeeViewScope.productIds;
+          if (viewSegmentProductId) {
+            if (productScope == null) productScope = [viewSegmentProductId];
+            else if (productScope.includes(viewSegmentProductId)) {
+              productScope = [viewSegmentProductId];
+            }
+          }
           const data = await fetchEmpresas(
             selectedFunc.id,
-            employeeViewScope.productIds,
+            productScope,
             employeeViewScope.groupIds,
             q
           );
-          const items = q ? filterEmpresasByQuery(data.items, q) : data.items;
+          let items = q ? filterEmpresasByQuery(data.items, q) : data.items;
+          if (viewSegmentProductId) {
+            items = items
+              .map((company) => ({
+                ...company,
+                atendimentos: company.atendimentos.filter(
+                  (a) => a.produto_id === viewSegmentProductId
+                ),
+              }))
+              .filter((c) => c.atendimentos.length > 0);
+          }
           if (!cancelled) {
             setEmpresas(items);
             setTodayIso(todaySaoPauloIso());
@@ -766,7 +855,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [screen, selectedFunc, employeeViewScope, filtersReady, query]);
+  }, [screen, selectedFunc, employeeViewScope, filtersReady, query, viewSegmentProductId]);
 
   async function onPickFile(file: File | undefined) {
     if (!file) return;
@@ -857,21 +946,37 @@ export default function App() {
     }
   }
 
-  async function openFuncionario(f: Funcionario) {
+  async function openFuncionario(f: Funcionario, segmentProductId?: string | null) {
     setBusy(true);
     setError(null);
     setSelectedEmployeeId(f.id);
     setSelectedFunc(f);
+    const sliceProduct = segmentProductId ?? null;
+    setViewSegmentProductId(sliceProduct);
     try {
       const q = query.trim() || undefined;
       const unrestricted = selectedGroupIds.length === 0;
+      let productScope = unrestricted ? null : scopedProductIds;
+      if (sliceProduct) {
+        if (productScope == null) productScope = [sliceProduct];
+        else if (productScope.includes(sliceProduct)) productScope = [sliceProduct];
+      }
       const data = await fetchEmpresas(
         f.id,
-        unrestricted ? null : scopedProductIds,
+        productScope,
         unrestricted ? null : selectedGroupIds,
         q
       );
-      setEmpresas(q ? filterEmpresasByQuery(data.items, q) : data.items);
+      let items = q ? filterEmpresasByQuery(data.items, q) : data.items;
+      if (sliceProduct) {
+        items = items
+          .map((company) => ({
+            ...company,
+            atendimentos: company.atendimentos.filter((a) => a.produto_id === sliceProduct),
+          }))
+          .filter((c) => c.atendimentos.length > 0);
+      }
+      setEmpresas(items);
       setTodayIso(todaySaoPauloIso());
       setScreen("empresas");
     } catch (err) {
@@ -886,6 +991,7 @@ export default function App() {
     setScreen("funcionarios");
     setSelectedFunc(null);
     setEmpresas([]);
+    setViewSegmentProductId(null);
   }
 
   function clearEmployeeFilter() {
@@ -935,19 +1041,14 @@ export default function App() {
   const syncedLabel = formatSyncedAt(syncedAt);
   const sourceLabel =
     sourceKind === "sgt" ? "SGT" : sourceKind === "excel" ? "Excel" : null;
-  const activeGroupNames = activeGroups.map((g) => g.nome);
-  const activeProductNames = productsInScope
-    .filter((p) => selectedProductIdSet.has(p.id))
-    .map((p) => p.nome);
   const selectedEmployee =
     employeeCatalog.find((e) => e.id === selectedEmployeeId) ??
     funcionarios.find((e) => e.id === selectedEmployeeId) ??
     null;
-  const listedFuncionarios = selectedEmployeeId
-    ? funcionarios.filter((f) => f.id === selectedEmployeeId)
-    : funcionarios;
-  const employeeMissingInScope =
-    Boolean(selectedEmployeeId) && listedFuncionarios.length === 0;
+  const listedCards = selectedEmployeeId
+    ? consultantCards.filter((c) => c.employee_id === selectedEmployeeId)
+    : consultantCards;
+  const employeeMissingInScope = Boolean(selectedEmployeeId) && listedCards.length === 0;
 
   const selectedAttendanceEstimate = useMemo(
     () =>
@@ -1068,20 +1169,18 @@ export default function App() {
             </button>
           ) : null}
           <div className="screen-titles">
-            {screen === "funcionarios" ? (
-              <>
-                <h1>Grupo → Projeto → Consultor</h1>
-                <p className="context-note">
-                  Hierarquia gerencial: grupos oficiais (união, com sobreposição), projetos com
-                  atendimento, depois responsável estimado e empresas. Participantes adicionais
-                  e atendimentos sem consultor permanecem visíveis. Contagens por grupo são
-                  independentes; a combinação de grupos não duplica o mesmo atendimento.
-                </p>
-              </>
-            ) : null}
+            {screen === "funcionarios" ? <h1>Consultores</h1> : null}
             {screen === "empresas" && selectedFunc ? (
               <p className="context">
                 {selectedFunc.nome}
+                {viewSegmentProductId ? (
+                  <span className="context-note">
+                    {" "}
+                    ·{" "}
+                    {productsInScope.find((p) => p.id === viewSegmentProductId)?.nome ??
+                      "Projeto selecionado"}
+                  </span>
+                ) : null}
                 {selectedFunc.sem_consultor ? (
                   <span className="context-note"> · sem vínculo por produção apropriada</span>
                 ) : (
@@ -1159,11 +1258,6 @@ export default function App() {
                 Limpar filtros
               </button>
             </div>
-            <p className="filter-hint">
-              “Limpar filtros” restaura grupos e projetos iniciais, o consultor para Todos e limpa a
-              pesquisa. Não sincroniza com o SGT nem altera dados carregados. O consultor pode ser
-              escolhido mesmo sem grupo selecionado.
-            </p>
             <div className="manager-strip" aria-live="polite">
               <span>
                 {activeGroups.length} {activeGroups.length === 1 ? "grupo" : "grupos"}
@@ -1184,6 +1278,18 @@ export default function App() {
                 </span>
               ) : (
                 <span>0 sem classificação</span>
+              )}
+              {cardsSummary?.horas_apropriadas_total != null ? (
+                <span className="manager-strip-hours">
+                  {formatHorasApropriadas(cardsSummary.horas_apropriadas_total)} h apropriadas no
+                  escopo
+                  {cardsSummary.horas_status === "partial" ? " (parcial)" : ""}
+                </span>
+              ) : (
+                <span className="manager-strip-muted">
+                  Horas apropriadas:{" "}
+                  {horasStatusLabel(cardsSummary?.horas_status ?? "unavailable", sourceKind)}
+                </span>
               )}
             </div>
             {activeGroups.length > 0 ? (
@@ -1233,23 +1339,6 @@ export default function App() {
                 ))}
               </div>
             ) : null}
-            <p className="filter-summary" aria-live="polite">
-              {selectedGroupIds.length === 0
-                ? "Nenhum grupo selecionado — nenhum atendimento será exibido."
-                : incompatibleProjectSelection
-                  ? "Ajuste de filtros: os projetos selecionados não pertencem aos grupos atuais."
-                  : scopedProductIds.length === 0
-                    ? "Nenhum projeto selecionado — nenhum atendimento será exibido."
-                    : [
-                        selectedGroupIds.length === groups.length
-                          ? "Grupos: todos (união)."
-                          : `Grupos: ${activeGroupNames.join(" · ")} (união).`,
-                        scopedProductIds.length === productsInScope.length
-                          ? "Projetos: todos do escopo (interseção)."
-                          : `Projetos: ${activeProductNames.join(" · ")} (interseção).`,
-                        `Listagem e contagens usam o mesmo conjunto elegível (${selectedAttendanceEstimate} atendimento${selectedAttendanceEstimate === 1 ? "" : "s"}).`,
-                      ].join(" ")}
-            </p>
           </div>
         ) : null}
 
@@ -1270,13 +1359,14 @@ export default function App() {
               <>
                 <div className="toolbar">
                   <p className="count">
-                    {listedFuncionarios.length}{" "}
-                    {listedFuncionarios.length === 1 ? "funcionário" : "funcionários"}
+                    {listedCards.length}{" "}
+                    {listedCards.length === 1 ? "card" : "cards"}
                     {query.trim() ? " · filtrados pela pesquisa" : ""}
                     {selectedEmployee ? ` · ${selectedEmployee.nome}` : ""}
+                    {cardsSummary ? ` · ${cardsSummary.pessoas} consultores` : ""}
                   </p>
                 </div>
-                {listedFuncionarios.length === 0 ? (
+                {listedCards.length === 0 ? (
                   <div className="empty">
                     <p>
                       {employeeMissingInScope
@@ -1295,24 +1385,82 @@ export default function App() {
                     </p>
                   </div>
                 ) : (
-                  <div className="card-grid employees">
-                    {listedFuncionarios.map((f) => (
+                  <div className="card-grid consultants">
+                    {listedCards.map((card) => (
                       <button
-                        key={f.id}
+                        key={card.card_id}
                         type="button"
-                        className={`person-card${f.sem_consultor ? " person-unassigned" : ""}`}
-                        onClick={() => void openFuncionario(f)}
+                        className={`consultant-card${card.sem_consultor ? " consultant-unassigned" : ""}`}
+                        onClick={() =>
+                          void openFuncionario(
+                            {
+                              id: card.employee_id,
+                              nome: card.employee_nome,
+                              empresas_count: card.empresas_count,
+                              sem_consultor: card.sem_consultor,
+                            },
+                            card.segment_id
+                          )
+                        }
                       >
-                        <span className="person-name">{f.nome}</span>
-                        <span
-                          className="person-empresas"
-                          aria-label={`${f.empresas_count} ${f.empresas_count === 1 ? "empresa" : "empresas"}`}
-                        >
-                          <span className="person-empresas-count">{f.empresas_count}</span>
-                          <span className="person-empresas-label">
-                            {f.empresas_count === 1 ? "empresa" : "empresas"}
+                        <div className="consultant-card-head">
+                          <span
+                            className="consultant-avatar"
+                            aria-hidden
+                            title={card.employee_nome}
+                          >
+                            {card.initials}
                           </span>
-                        </span>
+                          <div className="consultant-head-text">
+                            <span className="consultant-name">{card.employee_nome}</span>
+                            {card.segment_total && card.segment_total > 1 ? (
+                              <span className="consultant-segment-badge">
+                                Recorte {card.segment_index}/{card.segment_total}
+                              </span>
+                            ) : null}
+                            <span className="consultant-segment-label">{card.segment_label}</span>
+                          </div>
+                        </div>
+                        <dl className="consultant-metrics">
+                          <div>
+                            <dt>Horas apropriadas</dt>
+                            <dd>
+                              {card.horas_status === "calculated" ||
+                              card.horas_status === "partial" ? (
+                                <>
+                                  {formatHorasApropriadas(card.horas_apropriadas)}
+                                  {card.horas_status === "partial" ? (
+                                    <span className="metric-partial"> · parcial</span>
+                                  ) : null}
+                                </>
+                              ) : (
+                                <span className="metric-unavailable">
+                                  {horasStatusLabel(card.horas_status, sourceKind)}
+                                </span>
+                              )}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Atendimentos</dt>
+                            <dd>{card.atendimentos_count}</dd>
+                          </div>
+                          <div>
+                            <dt>Empresas</dt>
+                            <dd>{card.empresas_count}</dd>
+                          </div>
+                        </dl>
+                        {card.grupos.length > 0 ? (
+                          <ul className="consultant-groups" aria-label="Grupos relacionados">
+                            {card.grupos.slice(0, 3).map((g) => (
+                              <li key={g.id}>{g.nome}</li>
+                            ))}
+                            {card.grupos.length > 3 ? (
+                              <li className="consultant-groups-more">
+                                +{card.grupos.length - 3} grupos
+                              </li>
+                            ) : null}
+                          </ul>
+                        ) : null}
                       </button>
                     ))}
                   </div>

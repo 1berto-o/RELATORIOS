@@ -118,6 +118,45 @@ export type Funcionario = {
   sem_consultor?: boolean;
 };
 
+export type ConsultantCard = {
+  card_id: string;
+  employee_id: string;
+  employee_nome: string;
+  initials: string;
+  sem_consultor?: boolean;
+  segment_type: string;
+  segment_id: string | null;
+  segment_label: string;
+  segment_index: number | null;
+  segment_total: number | null;
+  atendimentos_count: number;
+  empresas_count: number;
+  grupos: { id: string; nome: string }[];
+  horas_apropriadas: number | null;
+  horas_status: string;
+  horas_fonte?: string | null;
+  horas_label?: string;
+};
+
+export type ConsultantCardsSummary = {
+  cards: number;
+  pessoas: number;
+  atendimentos_elegiveis: number;
+  horas_apropriadas_total: number | null;
+  horas_status: string;
+  horas_fonte?: string | null;
+  lancamentos_contabilizados: number;
+};
+
+export type ConsultantCardsResp = {
+  loaded: boolean;
+  source_filename?: string | null;
+  source_kind?: string | null;
+  synced_at?: string | null;
+  items: ConsultantCard[];
+  summary: ConsultantCardsSummary;
+};
+
 export type PrazoInfo = {
   data_execucao: string | null;
   porte: string | null;
@@ -264,6 +303,15 @@ export const fetchFuncionariosCatalogo = () =>
   api<{ loaded: boolean; source_kind?: string | null; items: Funcionario[] }>(
     "/funcionarios/catalogo"
   );
+
+export const fetchConsultantCards = (
+  q?: string,
+  productIds?: string[] | null,
+  groupIds?: string[] | null
+) => {
+  const base = `/funcionarios/cards${q ? `?q=${encodeURIComponent(q)}` : ""}`;
+  return api<ConsultantCardsResp>(withFilterQuery(base, { productIds, groupIds }));
+};
 
 export const fetchFuncionarios = (
   q?: string,
