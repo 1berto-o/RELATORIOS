@@ -21,7 +21,12 @@ import {
   statusFromRemaining,
   todaySaoPauloIso,
 } from "./countdown";
-import { filterProductsByQuery } from "./productSearch";
+import {
+  filterEmpresasByQuery,
+  filterProductsByQuery,
+  foldSearchText,
+  textMatchesQuery,
+} from "./productSearch";
 import "./styles.css";
 
 type Screen = "funcionarios" | "empresas";
@@ -438,11 +443,19 @@ export default function App() {
           allowed == null
             ? rawProducts
             : (rawProducts ?? []).filter((id) => allowed.has(id));
-        const data = await fetchFuncionarios(q, pIds, gIds);
+        // Envia q ao backend (empresa/atendimento). Se a API antiga não achar
+        // por acento, faz fallback: lista no escopo + fold local no nome.
+        let data = await fetchFuncionarios(q, pIds, gIds);
+        let items = data.items;
+        const needle = foldSearchText(q ?? "");
+        if (needle && items.length === 0) {
+          data = await fetchFuncionarios(undefined, pIds, gIds);
+          items = data.items.filter((e) => textMatchesQuery(e.nome, needle));
+        }
         setLoaded(data.loaded);
         setSourceKind(data.source_kind ?? null);
         setSyncedAt(data.synced_at ?? null);
-        setFuncionarios(data.items);
+        setFuncionarios(items);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Falha ao carregar funcionários.");
       } finally {
@@ -553,14 +566,16 @@ export default function App() {
       void (async () => {
         setBusy(true);
         try {
+          const q = query.trim() || undefined;
           const data = await fetchEmpresas(
             selectedFunc.id,
             scopedProductIds,
             selectedGroupIds,
-            query.trim() || undefined
+            q
           );
+          const items = q ? filterEmpresasByQuery(data.items, q) : data.items;
           if (!cancelled) {
-            setEmpresas(data.items);
+            setEmpresas(items);
             setTodayIso(todaySaoPauloIso());
           }
         } catch (err) {
@@ -670,13 +685,9 @@ export default function App() {
     setError(null);
     setSelectedFunc(f);
     try {
-      const data = await fetchEmpresas(
-        f.id,
-        scopedProductIds,
-        selectedGroupIds,
-        query.trim() || undefined
-      );
-      setEmpresas(data.items);
+      const q = query.trim() || undefined;
+      const data = await fetchEmpresas(f.id, scopedProductIds, selectedGroupIds, q);
+      setEmpresas(q ? filterEmpresasByQuery(data.items, q) : data.items);
       setTodayIso(todaySaoPauloIso());
       setScreen("empresas");
     } catch (err) {
