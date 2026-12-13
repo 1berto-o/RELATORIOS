@@ -1,0 +1,60 @@
+name: Deploy backend (Render)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "render.yaml"
+      - ".github/workflows/render-backend-deploy.yml"
+
+concurrency:
+  group: render-gestor-bp-api
+  cancel-in-progress: false
+
+jobs:
+  trigger-deploy:
+    if: ${{ secrets.RENDER_API_KEY != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render deploy for gestor-bp-api
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          if [ -z "$RENDER_API_KEY" ]; then
+            echo "::error::RENDER_API_KEY não configurado nos secrets do repositório GitHub."
+            exit 1
+          fi
+          set -euo pipefail
+          resp=$(curl -fsS -X POST \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json" \
+            "https://api.render.com/v1/services/srv-dcc926m8bjmc73dqa260/deploys" \
+            -d '{}')
+          echo "$resp"
+          deploy_id=$(echo "$resp" | python -c "import json,sys; print(json.load(sys.stdin).get('id',''))")
+          if [ -z "$deploy_id" ]; then
+            echo "::error::Resposta sem deploy id"
+            exit 1
+          fi
+          echo "deploy_id=$deploy_id"
+          for i in $(seq 1 60); do
+            status=$(curl -fsS \
+              -H "Authorization: Bearer ${RENDER_API_KEY}" \
+              -H "Accept: application/json" \
+              "https://api.render.com/v1/services/srv-dcc926m8bjmc73dqa260/deploys/${deploy_id}" \
+              | python -c "import json,sys; print(json.load(sys.stdin).get('status',''))")
+            echo "poll $i status=$status"
+            if [ "$status" = "live" ]; then
+              exit 0
+            fi
+            if [ "$status" = "build_failed" ] || [ "$status" = "update_failed" ] || [ "$status" = "canceled" ]; then
+              echo "::error::Deploy falhou: $status"
+              exit 1
+            fi
+            sleep 15
+          done
+          echo "::error::Timeout aguardando deploy live"
+          exit 1

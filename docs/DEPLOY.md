@@ -122,7 +122,18 @@ Alternativa: blueprint `render.yaml` na raiz.
 
 Após deploy que reinicia o serviço, executar **Sincronizar SGT** na UI (ou `POST /api/sync/sgt`) para repopular `production_launches` e horas/carga diária.
 
-## 6.1 Render — deploy não refletiu o Git
+## 6.1 Automação GitHub → Render (recomendado)
+
+Workflow: `.github/workflows/render-backend-deploy.yml`
+
+1. Criar API Key em [Render → Account Settings → API Keys](https://dashboard.render.com/u/settings#api-keys) (escopo de deploy no workspace).
+2. No GitHub `1berto-o/RELATORIOS`: **Settings → Secrets and variables → Actions** → secret `RENDER_API_KEY`.
+3. A cada push em `main` que altere `backend/` ou `render.yaml`, o workflow dispara deploy e aguarda status `live`.
+4. Deploy manual alternativo: **Actions** → **Deploy backend (Render)** → **Run workflow**.
+
+Sem o secret, o job é ignorado (não falha o CI).
+
+## 6.2 Render — deploy não refletiu o Git
 
 Se `main` no GitHub estiver à frente e as rotas novas continuarem em 404:
 
