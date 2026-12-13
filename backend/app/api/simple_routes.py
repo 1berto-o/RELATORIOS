@@ -435,6 +435,37 @@ def clear_data() -> dict:
     return {"ok": True, "message": "Dados em memória removidos."}
 
 
+@router.get("/funcionarios/catalogo")
+def list_funcionarios_catalogo() -> dict:
+    """Todos os responsáveis com atendimento elegível, sem filtro de grupo/projeto."""
+    state = get_state()
+    items = []
+    for e in state.employees:
+        empresas_count = count_companies_for_employee(
+            state,
+            e.id,
+            None,
+            selected_group_ids=None,
+        )
+        if empresas_count == 0:
+            continue
+        items.append(
+            {
+                "id": e.id,
+                "nome": e.nome,
+                "sem_consultor": e.id == UNASSIGNED_EMPLOYEE_ID,
+                "empresas_count": empresas_count,
+            }
+        )
+    items.sort(key=lambda row: (row["sem_consultor"], str(row["nome"]).casefold()))
+    return {
+        "loaded": bool(state.source_filename),
+        "source_kind": state.source_kind,
+        "items": items,
+        **sync_status_payload(),
+    }
+
+
 @router.get("/funcionarios")
 def list_funcionarios(
     q: str | None = None,

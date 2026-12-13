@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchEmpresas,
   fetchFuncionarios,
+  fetchFuncionariosCatalogo,
   fetchGrupos,
   fetchProdutos,
   fetchStatus,
@@ -334,6 +335,145 @@ function MultiFilter<
   );
 }
 
+function EmployeeFilter({
+  employees,
+  selectedId,
+  onChange,
+  disabled,
+}: {
+  employees: Funcionario[];
+  selectedId: string | null;
+  onChange: (employee: Funcionario | null) => void;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const visible = useMemo(
+    () => employees.filter((e) => textMatchesQuery(e.nome, search)),
+    [employees, search]
+  );
+  const selected = employees.find((e) => e.id === selectedId) ?? null;
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const e of employees) {
+      const key = foldSearchText(e.nome);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [employees]);
+
+  useEffect(() => {
+    function onDocClick(ev: MouseEvent) {
+      if (!rootRef.current?.contains(ev.target as Node)) setOpen(false);
+    }
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
+
+  useEffect(() => {
+    if (open) requestAnimationFrame(() => searchRef.current?.focus());
+  }, [open]);
+
+  return (
+    <div className={`product-filter${open ? " open" : ""}`} ref={rootRef}>
+      <button
+        type="button"
+        className="product-filter-trigger"
+        disabled={disabled || employees.length === 0}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="product-filter-label">Funcionário / Consultor</span>
+        <span className="product-filter-value">{selected ? selected.nome : "Todos"}</span>
+      </button>
+      {open ? (
+        <div className="product-filter-panel" role="listbox">
+          <div className="product-filter-search">
+            <input
+              ref={searchRef}
+              type="search"
+              className="product-filter-search-input"
+              placeholder="Pesquisar funcionário ou consultor..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Pesquisar funcionário ou consultor"
+              autoComplete="off"
+            />
+          </div>
+          <div className="product-filter-actions">
+            <button
+              type="button"
+              className="linkish"
+              onClick={() => {
+                onChange(null);
+                setOpen(false);
+              }}
+              disabled={!selectedId}
+            >
+              Todos
+            </button>
+            <button
+              type="button"
+              className="linkish"
+              onClick={() => {
+                onChange(null);
+                setSearch("");
+                setOpen(false);
+              }}
+              disabled={!selectedId}
+            >
+              Limpar
+            </button>
+          </div>
+          <ul className="product-filter-list">
+            <li>
+              <button
+                type="button"
+                className={`product-option employee-option${!selectedId ? " active" : ""}`}
+                onClick={() => {
+                  onChange(null);
+                  setOpen(false);
+                }}
+              >
+                <span className="product-option-name">Todos</span>
+              </button>
+            </li>
+            {visible.length === 0 ? (
+              <li className="product-filter-empty">Nenhum funcionário encontrado para esta pesquisa.</li>
+            ) : (
+              visible.map((e) => {
+                const ambiguous = (duplicateNames.get(foldSearchText(e.nome)) ?? 0) > 1;
+                return (
+                  <li key={e.id}>
+                    <button
+                      type="button"
+                      className={`product-option employee-option${selectedId === e.id ? " active" : ""}`}
+                      onClick={() => {
+                        onChange(e);
+                        setOpen(false);
+                      }}
+                    >
+                      <span className="product-option-text">
+                        <span className="product-option-name">{e.nome}</span>
+                        {ambiguous ? (
+                          <span className="product-option-count">Identificador interno distinto</span>
+                        ) : null}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function App() {
   const [screen, setScreen] = useState<Screen>("funcionarios");
   const [loaded, setLoaded] = useState(false);
@@ -342,6 +482,8 @@ export default function App() {
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([]);
+  const [employeeCatalog, setEmployeeCatalog] = useState<Funcionario[]>([]);
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
   const [products, setProducts] = useState<Produto[]>([]);
   const [groups, setGroups] = useState<GrupoServico[]>([]);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
@@ -465,6 +607,19 @@ export default function App() {
     [selectedProductIds, selectedGroupIds, groups, productsForGroups]
   );
 
+  const refreshCatalog = useCallback(async () => {
+    try {
+      const data = await fetchFuncionariosCatalogo();
+      setEmployeeCatalog(data.items);
+      setSelectedEmployeeId((current) => {
+        if (current && !data.items.some((e) => e.id === current)) return null;
+        return current;
+      });
+    } catch {
+      /* catálogo é auxiliar; a listagem segue pelos filtros */
+    }
+  }, []);
+
   const refreshStatus = useCallback(async () => {
     try {
       const st = await fetchStatus();
@@ -516,6 +671,13 @@ export default function App() {
     selectedProductIds.length > 0 &&
     scopedProductIds.length === 0 &&
     productsInScope.length > 0;
+  /** Sem grupo explícito, o consultor escolhido vê a base elegível inteira. */
+  const employeeViewScope = useMemo(() => {
+    if (selectedEmployeeId && selectedGroupIds.length === 0) {
+      return { productIds: null as string[] | null, groupIds: null as string[] | null };
+    }
+    return { productIds: scopedProductIds, groupIds: selectedGroupIds };
+  }, [selectedEmployeeId, selectedGroupIds, scopedProductIds]);
 
   useEffect(() => {
     void (async () => {
@@ -523,6 +685,7 @@ export default function App() {
       try {
         const boot = await loadFilters(true);
         if (boot.prodData.loaded) {
+          await refreshCatalog();
           await refreshFuncionarios(
             undefined,
             boot.productInitial ?? undefined,
@@ -545,13 +708,19 @@ export default function App() {
       return;
     }
     const t = window.setTimeout(() => {
-      void refreshFuncionarios(query.trim() || undefined, scopedProductIds, selectedGroupIds);
+      const unrestricted = Boolean(selectedEmployeeId) && selectedGroupIds.length === 0;
+      void refreshFuncionarios(
+        query.trim() || undefined,
+        unrestricted ? null : scopedProductIds,
+        unrestricted ? null : selectedGroupIds
+      );
     }, 220);
     return () => window.clearTimeout(t);
   }, [
     query,
     scopedProductIds,
     selectedGroupIds,
+    selectedEmployeeId,
     filtersReady,
     loaded,
     refreshFuncionarios,
@@ -569,8 +738,8 @@ export default function App() {
           const q = query.trim() || undefined;
           const data = await fetchEmpresas(
             selectedFunc.id,
-            scopedProductIds,
-            selectedGroupIds,
+            employeeViewScope.productIds,
+            employeeViewScope.groupIds,
             q
           );
           const items = q ? filterEmpresasByQuery(data.items, q) : data.items;
@@ -591,7 +760,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [screen, selectedFunc, scopedProductIds, selectedGroupIds, filtersReady, query]);
+  }, [screen, selectedFunc, employeeViewScope, filtersReady, query]);
 
   async function onPickFile(file: File | undefined) {
     if (!file) return;
@@ -624,6 +793,7 @@ export default function App() {
       setQuery("");
       selectionBootstrapped.current = false;
       const boot = await loadFilters(true);
+      await refreshCatalog();
       await refreshFuncionarios(
         undefined,
         boot.productInitial ?? undefined,
@@ -666,6 +836,7 @@ export default function App() {
       setQuery("");
       selectionBootstrapped.current = false;
       const boot = await loadFilters(true);
+      await refreshCatalog();
       await refreshFuncionarios(
         undefined,
         boot.productInitial ?? undefined,
@@ -683,10 +854,17 @@ export default function App() {
   async function openFuncionario(f: Funcionario) {
     setBusy(true);
     setError(null);
+    setSelectedEmployeeId(f.id);
     setSelectedFunc(f);
     try {
       const q = query.trim() || undefined;
-      const data = await fetchEmpresas(f.id, scopedProductIds, selectedGroupIds, q);
+      const unrestricted = selectedGroupIds.length === 0;
+      const data = await fetchEmpresas(
+        f.id,
+        unrestricted ? null : scopedProductIds,
+        unrestricted ? null : selectedGroupIds,
+        q
+      );
       setEmpresas(q ? filterEmpresasByQuery(data.items, q) : data.items);
       setTodayIso(todaySaoPauloIso());
       setScreen("empresas");
@@ -704,6 +882,21 @@ export default function App() {
     setEmpresas([]);
   }
 
+  function clearEmployeeFilter() {
+    setSelectedEmployeeId(null);
+    setSelectedFunc(null);
+    setEmpresas([]);
+    setScreen("funcionarios");
+  }
+
+  async function onSelectEmployee(employee: Funcionario | null) {
+    if (!employee) {
+      clearEmployeeFilter();
+      return;
+    }
+    await openFuncionario(employee);
+  }
+
   function clearNameQuery() {
     setQuery("");
   }
@@ -711,8 +904,11 @@ export default function App() {
   async function clearAllFilters() {
     // Restaura padrão local — sem sync SGT e sem limpar dados em memória.
     setError(null);
-    setMessage("Filtros restaurados ao padrão (grupos e projetos iniciais). Pesquisa limpa.");
+    setMessage(
+      "Filtros restaurados ao padrão (grupos, projetos e consultor). Pesquisa limpa."
+    );
     setQuery("");
+    setSelectedEmployeeId(null);
     setScreen("funcionarios");
     setSelectedFunc(null);
     setEmpresas([]);
@@ -737,6 +933,16 @@ export default function App() {
   const activeProductNames = productsInScope
     .filter((p) => selectedProductIdSet.has(p.id))
     .map((p) => p.nome);
+  const selectedEmployee =
+    employeeCatalog.find((e) => e.id === selectedEmployeeId) ??
+    funcionarios.find((e) => e.id === selectedEmployeeId) ??
+    null;
+  const listedFuncionarios = selectedEmployeeId
+    ? funcionarios.filter((f) => f.id === selectedEmployeeId)
+    : funcionarios;
+  const employeeMissingInScope =
+    Boolean(selectedEmployeeId) && listedFuncionarios.length === 0;
+
   const selectedAttendanceEstimate = useMemo(
     () =>
       productsInScope
@@ -783,7 +989,13 @@ export default function App() {
     const productsMatch =
       scopedProductIds.length === defaultProductIds.length &&
       defaultProductIds.every((id) => selectedProductIdSet.has(id));
-    return groupsMatch && productsMatch && !query.trim() && screen === "funcionarios";
+    return (
+      groupsMatch &&
+      productsMatch &&
+      !query.trim() &&
+      !selectedEmployeeId &&
+      screen === "funcionarios"
+    );
   }, [
     defaultGroupIds,
     defaultProductIds,
@@ -792,6 +1004,7 @@ export default function App() {
     scopedProductIds,
     selectedProductIdSet,
     query,
+    selectedEmployeeId,
     screen,
   ]);
 
@@ -903,6 +1116,13 @@ export default function App() {
                   showProjectGroupLabels
                 />
               ) : null}
+              <EmployeeFilter
+                key={`employee-${filterUiKey}`}
+                employees={employeeCatalog}
+                selectedId={selectedEmployeeId}
+                onChange={(employee) => void onSelectEmployee(employee)}
+                disabled={importing || syncing || !loaded}
+              />
             </div>
             <div className="name-search-row">
               <input
@@ -934,8 +1154,9 @@ export default function App() {
               </button>
             </div>
             <p className="filter-hint">
-              “Limpar filtros” restaura o padrão da aplicação (grupos e projetos iniciais) e limpa a
-              pesquisa. Não sincroniza com o SGT nem altera dados carregados.
+              “Limpar filtros” restaura grupos e projetos iniciais, o consultor para Todos e limpa a
+              pesquisa. Não sincroniza com o SGT nem altera dados carregados. O consultor pode ser
+              escolhido mesmo sem grupo selecionado.
             </p>
             <div className="manager-strip" aria-live="polite">
               <span>
@@ -1043,15 +1264,21 @@ export default function App() {
               <>
                 <div className="toolbar">
                   <p className="count">
-                    {funcionarios.length} {funcionarios.length === 1 ? "funcionário" : "funcionários"}
+                    {listedFuncionarios.length}{" "}
+                    {listedFuncionarios.length === 1 ? "funcionário" : "funcionários"}
                     {query.trim() ? " · filtrados pela pesquisa" : ""}
+                    {selectedEmployee ? ` · ${selectedEmployee.nome}` : ""}
                   </p>
                 </div>
-                {funcionarios.length === 0 ? (
+                {listedFuncionarios.length === 0 ? (
                   <div className="empty">
                     <p>
-                      {selectedGroupIds.length === 0
-                        ? "Selecione ao menos um grupo de serviço para ver responsáveis."
+                      {employeeMissingInScope
+                        ? query.trim()
+                          ? `Nenhum atendimento de ${selectedEmployee?.nome ?? "o funcionário selecionado"} corresponde à pesquisa no escopo atual. A seleção do consultor foi mantida.`
+                          : `${selectedEmployee?.nome ?? "O funcionário selecionado"} não possui atendimentos Aceito/Em execução nos grupos e projetos atuais. A seleção foi mantida.`
+                        : selectedGroupIds.length === 0
+                        ? "Selecione ao menos um grupo de serviço para ver responsáveis, ou escolha um funcionário no filtro."
                         : scopedProductIds.length === 0
                           ? "Selecione ao menos um projeto do escopo dos grupos para ver responsáveis."
                           : incompatibleProjectSelection
@@ -1063,7 +1290,7 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="card-grid employees">
-                    {funcionarios.map((f) => (
+                    {listedFuncionarios.map((f) => (
                       <button
                         key={f.id}
                         type="button"
@@ -1100,7 +1327,13 @@ export default function App() {
             {empresas.length === 0 ? (
               <div className="empty">
                 <p>
-                  {selectedGroupIds.length === 0
+                  {selectedEmployeeId && selectedGroupIds.length > 0 && scopedProductIds.length === 0
+                    ? "Nenhum projeto selecionado. O consultor permanece selecionado, mas não há atendimentos nesse escopo."
+                    : selectedEmployeeId && query.trim()
+                      ? "Nenhuma empresa ou atendimento deste consultor corresponde à pesquisa. A seleção foi mantida."
+                      : selectedEmployeeId && empresas.length === 0
+                        ? "Este consultor não possui atendimentos Aceito/Em execução no escopo atual de grupos e projetos. A seleção foi mantida."
+                        : selectedGroupIds.length === 0
                     ? "Selecione ao menos um grupo de serviço para ver empresas e atendimentos."
                     : scopedProductIds.length === 0
                       ? "Selecione ao menos um projeto do escopo dos grupos para ver empresas e atendimentos."

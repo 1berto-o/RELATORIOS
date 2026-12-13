@@ -260,6 +260,11 @@ export const fetchProdutos = (groupIds?: string[] | null) =>
 
 export const fetchGrupos = () => api<GruposResp>("/grupos");
 
+export const fetchFuncionariosCatalogo = () =>
+  api<{ loaded: boolean; source_kind?: string | null; items: Funcionario[] }>(
+    "/funcionarios/catalogo"
+  );
+
 export const fetchFuncionarios = (
   q?: string,
   productIds?: string[] | null,

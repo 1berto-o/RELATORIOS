@@ -479,6 +479,14 @@ input {
   border: 1px solid transparent;
 }
 
+.employee-option {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+}
+
 .product-option.active {
   background: #e7f0f6;
   border-color: #c5d8e4;
