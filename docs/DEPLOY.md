@@ -131,7 +131,7 @@ Workflow: `.github/workflows/render-backend-deploy.yml`
 3. A cada push em `main` que altere `backend/` ou `render.yaml`, o workflow dispara deploy e aguarda status `live`.
 4. Deploy manual alternativo: **Actions** → **Deploy backend (Render)** → **Run workflow**.
 
-Sem o secret, o job é ignorado (não falha o CI).
+Sem o secret, o job falha no passo de validação (não imprime o valor da chave).
 
 ## 6.2 Render — deploy não refletiu o Git
 
