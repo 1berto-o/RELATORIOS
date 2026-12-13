@@ -3,7 +3,11 @@
  * Executar: node ./scripts/test-product-search.mjs
  */
 import assert from "node:assert/strict";
-import { filterProductsByQuery, foldSearchText } from "../src/productSearch.ts";
+import {
+  filterProductsByQuery,
+  foldSearchText,
+  textMatchesQuery,
+} from "../src/productSearch.ts";
 
 const catalog = [
   { id: "869", nome: "NOVO B+P MANUFATURA ENXUTA" },
@@ -55,5 +59,9 @@ assert.deepEqual(
   ["869"]
 );
 assert.deepEqual(selected, ["869", "870"]);
+
+assert.equal(textMatchesQuery("José da Silva", "jose"), true);
+assert.equal(textMatchesQuery("Empresa Açúcar Ltda", "acucar"), true);
+assert.equal(textMatchesQuery("Outra", "acucar"), false);
 
 console.log("productSearch: ok");

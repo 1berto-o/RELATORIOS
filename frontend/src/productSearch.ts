@@ -4,7 +4,14 @@ export function foldSearchText(value: string): string {
     .normalize("NFD")
     .replace(/\p{M}/gu, "")
     .toLocaleLowerCase("pt-BR")
+    .replace(/\s+/g, " ")
     .trim();
+}
+
+export function textMatchesQuery(haystack: string | null | undefined, query: string): boolean {
+  const needle = foldSearchText(query);
+  if (!needle) return true;
+  return foldSearchText(haystack ?? "").includes(needle);
 }
 
 export type SearchableProduct = {

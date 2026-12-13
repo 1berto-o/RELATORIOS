@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from threading import RLock
 from typing import Any
 
+from app.services.parsing import normalize_name
 from app.services.product_catalog import ProductInfo
 
 
@@ -135,6 +136,87 @@ def filter_companies_for_view(
         selected_product_ids=selected_product_ids,
         products_by_id=products_by_id,
     )
+
+
+def text_matches_query(haystack: str | None, needle: str) -> bool:
+    """needle já deve estar normalizado com normalize_name."""
+    if not needle:
+        return True
+    return needle in normalize_name(haystack or "")
+
+
+def attendance_matches_query(attendance: AttendanceDetail, needle: str) -> bool:
+    if text_matches_query(attendance.atendimento_id, needle):
+        return True
+    if text_matches_query(attendance.titulo, needle):
+        return True
+    if text_matches_query(attendance.produto_nacional, needle):
+        return True
+    if text_matches_query(attendance.responsavel_estimado_nome, needle):
+        return True
+    if text_matches_query(attendance.ultimo_consultor_nome, needle):
+        return True
+    return any(text_matches_query(p.nome, needle) for p in attendance.participantes)
+
+
+def company_matches_query(company: CompanyCard, needle: str) -> bool:
+    if text_matches_query(company.nome, needle):
+        return True
+    if text_matches_query(company.cnpj, needle):
+        return True
+    return any(attendance_matches_query(a, needle) for a in company.atendimentos)
+
+
+def employee_matches_query(
+    state: AppState,
+    employee: EmployeeCard,
+    query: str | None,
+    *,
+    selected_product_ids: set[str] | None,
+    selected_group_ids: set[str] | None,
+) -> bool:
+    """Pesquisa parcial por responsável, empresa, CNPJ ou atendimento no escopo filtrado."""
+    needle = normalize_name(query or "")
+    if not needle:
+        return True
+    if text_matches_query(employee.nome, needle):
+        return True
+    companies = filter_companies_for_view(
+        state.companies_by_employee.get(employee.id, []),
+        selected_group_ids=selected_group_ids,
+        selected_product_ids=selected_product_ids,
+        products_by_id=products_by_id_map(state),
+    )
+    return any(company_matches_query(c, needle) for c in companies)
+
+
+def filter_companies_by_name_query(
+    companies: list[CompanyCard],
+    query: str | None,
+) -> list[CompanyCard]:
+    """Filtra empresas/atendimentos por texto; contagens oficiais de grupo/projeto não usam isto."""
+    needle = normalize_name(query or "")
+    if not needle:
+        return companies
+    filtered: list[CompanyCard] = []
+    for company in companies:
+        if text_matches_query(company.nome, needle) or text_matches_query(company.cnpj, needle):
+            filtered.append(company)
+            continue
+        atds = [a for a in company.atendimentos if attendance_matches_query(a, needle)]
+        if atds:
+            filtered.append(
+                CompanyCard(
+                    company_key=company.company_key,
+                    nome=company.nome,
+                    porte=company.porte,
+                    shared=company.shared,
+                    atendimentos=atds,
+                    cnpj=company.cnpj,
+                    cliente_id=company.cliente_id,
+                )
+            )
+    return filtered
 
 
 def count_companies_for_employee(

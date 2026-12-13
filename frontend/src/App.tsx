@@ -341,7 +341,9 @@ export default function App() {
   const [groups, setGroups] = useState<GrupoServico[]>([]);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [defaultGroupIds, setDefaultGroupIds] = useState<string[]>([]);
   const [filtersReady, setFiltersReady] = useState(false);
+  const [filterUiKey, setFilterUiKey] = useState(0);
   const [selectedFunc, setSelectedFunc] = useState<Funcionario | null>(null);
   const [empresas, setEmpresas] = useState<EmpresaCard[]>([]);
   const [todayIso, setTodayIso] = useState(() => todaySaoPauloIso());
@@ -382,18 +384,17 @@ export default function App() {
     setGroups(groupData.items);
     setUnclassifiedCount(groupData.atendimentos_nao_classificados ?? 0);
 
+    const catalogDefaults =
+      groupData.default_selected_ids.length > 0
+        ? groupData.default_selected_ids
+        : groupData.items.map((g) => g.id);
+    setDefaultGroupIds(catalogDefaults);
+
     const resetSelection = !selectionBootstrapped.current || preferDefaults;
     const scopeGroups = resetSelection
-      ? groupData.default_selected_ids.length > 0
-        ? groupData.default_selected_ids
-        : groupData.items.map((g) => g.id)
+      ? catalogDefaults
       : selectedGroupIds.filter((id) => groupData.items.some((g) => g.id === id));
-    const resolvedGroups =
-      scopeGroups.length > 0
-        ? scopeGroups
-        : groupData.default_selected_ids.length > 0
-          ? groupData.default_selected_ids
-          : groupData.items.map((g) => g.id);
+    const resolvedGroups = scopeGroups.length > 0 ? scopeGroups : catalogDefaults;
 
     // Contagens no mesmo escopo elegível da listagem (união dos grupos).
     const prodData = await fetchProdutos(resolvedGroups);
@@ -548,26 +549,34 @@ export default function App() {
   useEffect(() => {
     if (screen !== "empresas" || !selectedFunc || !filtersReady) return;
     let cancelled = false;
-    void (async () => {
-      setBusy(true);
-      try {
-        const data = await fetchEmpresas(selectedFunc.id, scopedProductIds, selectedGroupIds);
-        if (!cancelled) {
-          setEmpresas(data.items);
-          setTodayIso(todaySaoPauloIso());
+    const t = window.setTimeout(() => {
+      void (async () => {
+        setBusy(true);
+        try {
+          const data = await fetchEmpresas(
+            selectedFunc.id,
+            scopedProductIds,
+            selectedGroupIds,
+            query.trim() || undefined
+          );
+          if (!cancelled) {
+            setEmpresas(data.items);
+            setTodayIso(todaySaoPauloIso());
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : "Falha ao carregar empresas.");
+          }
+        } finally {
+          if (!cancelled) setBusy(false);
         }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Falha ao carregar empresas.");
-        }
-      } finally {
-        if (!cancelled) setBusy(false);
-      }
-    })();
+      })();
+    }, 220);
     return () => {
       cancelled = true;
+      window.clearTimeout(t);
     };
-  }, [screen, selectedFunc, scopedProductIds, selectedGroupIds, filtersReady]);
+  }, [screen, selectedFunc, scopedProductIds, selectedGroupIds, filtersReady, query]);
 
   async function onPickFile(file: File | undefined) {
     if (!file) return;
@@ -661,7 +670,12 @@ export default function App() {
     setError(null);
     setSelectedFunc(f);
     try {
-      const data = await fetchEmpresas(f.id, scopedProductIds, selectedGroupIds);
+      const data = await fetchEmpresas(
+        f.id,
+        scopedProductIds,
+        selectedGroupIds,
+        query.trim() || undefined
+      );
       setEmpresas(data.items);
       setTodayIso(todaySaoPauloIso());
       setScreen("empresas");
@@ -677,6 +691,32 @@ export default function App() {
     setScreen("funcionarios");
     setSelectedFunc(null);
     setEmpresas([]);
+  }
+
+  function clearNameQuery() {
+    setQuery("");
+  }
+
+  async function clearAllFilters() {
+    // Restaura padrão local — sem sync SGT e sem limpar dados em memória.
+    setError(null);
+    setMessage("Filtros restaurados ao padrão (grupos e projetos iniciais). Pesquisa limpa.");
+    setQuery("");
+    setScreen("funcionarios");
+    setSelectedFunc(null);
+    setEmpresas([]);
+    setFilterUiKey((k) => k + 1);
+    selectionBootstrapped.current = false;
+    try {
+      const boot = await loadFilters(true);
+      await refreshFuncionarios(
+        undefined,
+        boot.productInitial ?? undefined,
+        boot.groupInitial ?? undefined
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao restaurar filtros padrão.");
+    }
   }
 
   const syncedLabel = formatSyncedAt(syncedAt);
@@ -719,6 +759,30 @@ export default function App() {
   function selectProjectChip(productId: string) {
     setSelectedProductIds([productId]);
   }
+
+  const defaultProductIds = useMemo(
+    () => productsForGroups(defaultGroupIds, groups),
+    [defaultGroupIds, groups, productsForGroups]
+  );
+  const filtersAtDefault = useMemo(() => {
+    if (defaultGroupIds.length === 0) return !query.trim();
+    const groupsMatch =
+      selectedGroupIds.length === defaultGroupIds.length &&
+      defaultGroupIds.every((id) => selectedGroupIdSet.has(id));
+    const productsMatch =
+      scopedProductIds.length === defaultProductIds.length &&
+      defaultProductIds.every((id) => selectedProductIdSet.has(id));
+    return groupsMatch && productsMatch && !query.trim() && screen === "funcionarios";
+  }, [
+    defaultGroupIds,
+    defaultProductIds,
+    selectedGroupIds,
+    selectedGroupIdSet,
+    scopedProductIds,
+    selectedProductIdSet,
+    query,
+    screen,
+  ]);
 
   return (
     <div className="app-shell">
@@ -806,6 +870,7 @@ export default function App() {
           <div className="filter-bar">
             <div className="filter-controls">
               <MultiFilter
+                key={`groups-${filterUiKey}`}
                 label="Grupos"
                 items={groups}
                 selectedIds={selectedGroupIds}
@@ -816,6 +881,7 @@ export default function App() {
               />
               {productsInScope.length > 0 ? (
                 <MultiFilter
+                  key={`projects-${filterUiKey}`}
                   label="Projetos"
                   items={productsInScope}
                   selectedIds={scopedProductIds}
@@ -827,6 +893,39 @@ export default function App() {
                 />
               ) : null}
             </div>
+            <div className="name-search-row">
+              <input
+                className="search name-search-input"
+                type="search"
+                placeholder="Pesquisar responsável, empresa ou atendimento..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                aria-label="Pesquisar por nome de responsável, empresa ou atendimento"
+                disabled={importing || syncing}
+              />
+              <button
+                type="button"
+                className="btn-clear-search"
+                onClick={clearNameQuery}
+                disabled={!query.trim() || importing || syncing}
+                title="Limpa apenas o texto da pesquisa"
+              >
+                Limpar pesquisa
+              </button>
+              <button
+                type="button"
+                className="btn-clear-filters"
+                onClick={() => void clearAllFilters()}
+                disabled={filtersAtDefault || importing || syncing}
+                title="Restaura grupos e projetos padrão e limpa a pesquisa"
+              >
+                Limpar filtros
+              </button>
+            </div>
+            <p className="filter-hint">
+              “Limpar filtros” restaura o padrão da aplicação (grupos e projetos iniciais) e limpa a
+              pesquisa. Não sincroniza com o SGT nem altera dados carregados.
+            </p>
             <div className="manager-strip" aria-live="polite">
               <span>
                 {activeGroups.length} {activeGroups.length === 1 ? "grupo" : "grupos"}
@@ -932,16 +1031,9 @@ export default function App() {
             ) : (
               <>
                 <div className="toolbar">
-                  <input
-                    className="search"
-                    type="search"
-                    placeholder="Pesquisar por nome"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    aria-label="Pesquisar funcionário"
-                  />
                   <p className="count">
                     {funcionarios.length} {funcionarios.length === 1 ? "funcionário" : "funcionários"}
+                    {query.trim() ? " · filtrados pela pesquisa" : ""}
                   </p>
                 </div>
                 {funcionarios.length === 0 ? (
@@ -953,7 +1045,9 @@ export default function App() {
                           ? "Selecione ao menos um projeto do escopo dos grupos para ver responsáveis."
                           : incompatibleProjectSelection
                             ? "Os projetos selecionados não são compatíveis com os grupos atuais."
-                            : "Nenhum funcionário encontrado com atendimentos Aceito/Em execução nos filtros selecionados."}
+                            : query.trim()
+                              ? "Nenhum responsável, empresa ou atendimento corresponde à pesquisa nos filtros atuais."
+                              : "Nenhum funcionário encontrado com atendimentos Aceito/Em execução nos filtros selecionados."}
                     </p>
                   </div>
                 ) : (
@@ -986,6 +1080,12 @@ export default function App() {
 
         {screen === "empresas" ? (
           <section className="panel plain">
+            <div className="toolbar">
+              <p className="count">
+                {empresas.length} {empresas.length === 1 ? "empresa" : "empresas"}
+                {query.trim() ? " · filtradas pela pesquisa" : ""}
+              </p>
+            </div>
             {empresas.length === 0 ? (
               <div className="empty">
                 <p>
@@ -993,7 +1093,9 @@ export default function App() {
                     ? "Selecione ao menos um grupo de serviço para ver empresas e atendimentos."
                     : scopedProductIds.length === 0
                       ? "Selecione ao menos um projeto do escopo dos grupos para ver empresas e atendimentos."
-                      : "Este funcionário não possui empresas com atendimento Aceito/Em execução nos filtros selecionados."}
+                      : query.trim()
+                        ? "Nenhuma empresa ou atendimento corresponde à pesquisa nos filtros atuais."
+                        : "Este funcionário não possui empresas com atendimento Aceito/Em execução nos filtros selecionados."}
                 </p>
               </div>
             ) : (

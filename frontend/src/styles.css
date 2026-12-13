@@ -524,6 +524,55 @@ input {
   font-size: 0.88rem;
 }
 
+.filter-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.name-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+.name-search-input {
+  flex: 1 1 240px;
+  min-width: min(100%, 220px);
+}
+
+.btn-clear-search,
+.btn-clear-filters {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 650;
+  font-size: 0.86rem;
+  padding: 0.65rem 0.95rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-clear-filters {
+  border-color: var(--brand);
+  color: var(--brand-deep);
+}
+
+.btn-clear-search:hover:not(:disabled),
+.btn-clear-filters:hover:not(:disabled) {
+  border-color: var(--brand);
+}
+
+.btn-clear-search:disabled,
+.btn-clear-filters:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;

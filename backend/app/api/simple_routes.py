@@ -34,6 +34,8 @@ from app.services.simple_store import (
     CompanyCard,
     clear_state,
     count_companies_for_employee,
+    employee_matches_query,
+    filter_companies_by_name_query,
     filter_companies_for_view,
     get_state,
     product_ids_in_catalog,
@@ -442,13 +444,21 @@ def list_funcionarios(
     state = get_state()
     selected = _parse_product_filter(produto)
     selected_groups = _parse_group_filter(grupo)
-    items = state.employees
-    if q and q.strip():
-        needle = q.strip().lower()
-        items = [e for e in items if needle in e.nome.lower()]
+    items = [
+        e
+        for e in state.employees
+        if employee_matches_query(
+            state,
+            e,
+            q,
+            selected_product_ids=selected,
+            selected_group_ids=selected_groups,
+        )
+    ]
 
     serialized = []
     for e in items:
+        # Contagem oficial no escopo grupo/projeto — a pesquisa por nome não altera.
         empresas_count = count_companies_for_employee(
             state,
             e.id,
@@ -481,6 +491,7 @@ def list_funcionarios(
 @router.get("/funcionarios/{employee_id}/empresas")
 def list_empresas(
     employee_id: str,
+    q: str | None = None,
     produto: list[str] | None = Query(default=None),
     grupo: list[str] | None = Query(default=None),
 ) -> dict:
@@ -497,13 +508,16 @@ def list_empresas(
         selected_product_ids=selected,
         products_by_id=products,
     )
+    # Contagem no escopo grupo/projeto (antes da pesquisa textual).
+    scoped_count = len(companies)
+    companies = filter_companies_by_name_query(companies, q)
     today = today_sao_paulo()
     return {
         "funcionario": {
             "id": employee.id,
             "nome": employee.nome,
             "sem_consultor": employee.id == UNASSIGNED_EMPLOYEE_ID,
-            "empresas_count": len(companies),
+            "empresas_count": scoped_count,
         },
         "referencia": today.isoformat(),
         "timezone": "America/Sao_Paulo",

@@ -278,14 +278,19 @@ export const fetchFuncionarios = (
 export const fetchEmpresas = (
   employeeId: string,
   productIds?: string[] | null,
-  groupIds?: string[] | null
-) =>
-  api<{ funcionario: Funcionario; referencia: string; items: EmpresaCard[] }>(
-    withFilterQuery(`/funcionarios/${encodeURIComponent(employeeId)}/empresas`, {
+  groupIds?: string[] | null,
+  q?: string
+) => {
+  const path = `/funcionarios/${encodeURIComponent(employeeId)}/empresas${
+    q ? `?q=${encodeURIComponent(q)}` : ""
+  }`;
+  return api<{ funcionario: Funcionario; referencia: string; items: EmpresaCard[] }>(
+    withFilterQuery(path, {
       productIds,
       groupIds,
     })
   );
+};
 
 export async function importExcel(file: File) {
   await ensureApiAwake();
