@@ -609,7 +609,13 @@ export default function App() {
 
   const refreshCatalog = useCallback(async () => {
     try {
-      const data = await fetchFuncionariosCatalogo();
+      let data: { items: Funcionario[] };
+      try {
+        data = await fetchFuncionariosCatalogo();
+      } catch {
+        // API anterior não expõe /catalogo; a listagem sem grupo/projeto é o mesmo conjunto.
+        data = await fetchFuncionarios();
+      }
       setEmployeeCatalog(data.items);
       setSelectedEmployeeId((current) => {
         if (current && !data.items.some((e) => e.id === current)) return null;
