@@ -689,7 +689,8 @@ export default function App() {
           const byEmployee = new Map<string, Funcionario>();
           for (const card of cardData.items) {
             const prev = byEmployee.get(card.employee_id);
-            const empresas = (prev?.empresas_count ?? 0) + card.empresas_count;
+            // Um card por employee_id; se houver legado multi-card, deduplica empresas via max.
+            const empresas = Math.max(prev?.empresas_count ?? 0, card.empresas_count);
             byEmployee.set(card.employee_id, {
               id: card.employee_id,
               nome: card.employee_nome,
@@ -1462,24 +1463,18 @@ export default function App() {
                         card.carga_diaria &&
                         (card.carga_diaria.situacao === "atencao" ||
                           card.carga_diaria.situacao === "excesso");
-                      const multiSegment = Boolean(
-                        card.segment_total && card.segment_total > 1
-                      );
                       return (
                         <button
                           key={card.card_id}
                           type="button"
                           className={`consultant-card${card.sem_consultor ? " consultant-unassigned" : ""}`}
                           onClick={() =>
-                            void openFuncionario(
-                              {
-                                id: card.employee_id,
-                                nome: card.employee_nome,
-                                empresas_count: card.empresas_count,
-                                sem_consultor: card.sem_consultor,
-                              },
-                              card.segment_id
-                            )
+                            void openFuncionario({
+                              id: card.employee_id,
+                              nome: card.employee_nome,
+                              empresas_count: card.empresas_count,
+                              sem_consultor: card.sem_consultor,
+                            })
                           }
                         >
                           <div className="consultant-card-top">
@@ -1494,14 +1489,6 @@ export default function App() {
                             >
                               {card.employee_nome}
                             </span>
-                            {multiSegment ? (
-                              <span className="consultant-segment-hint">
-                                Recorte {card.segment_index}/{card.segment_total}
-                              </span>
-                            ) : null}
-                            {multiSegment ? (
-                              <span className="consultant-project">{card.segment_label}</span>
-                            ) : null}
                           </div>
                           <div className="consultant-metrics">
                             <span className="consultant-metric">
@@ -1513,7 +1500,7 @@ export default function App() {
                             {hoursLabel ? (
                               <span
                                 className="consultant-metric consultant-metric-hours"
-                                title="Horas apropriadas no recorte (não é meta do atendimento)"
+                                title="Horas apropriadas no filtro atual (não é meta do atendimento)"
                               >
                                 <strong>{hoursLabel}</strong>
                               </span>

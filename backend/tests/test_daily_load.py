@@ -107,7 +107,7 @@ def test_carga_diaria_payload_attention(_mock_today):
 
 
 @patch("app.services.producao_hours.today_sao_paulo", return_value=date(2026, 1, 1))
-def test_cards_share_same_daily_load_across_segments(_mock_today):
+def test_cards_daily_load_on_consolidated_card(_mock_today):
     atd_a = _atd(1, produto_id=869)
     atd_b = _atd(2, produto_id=870, cnpj="98765432000111", razao="B")
     state = build_app_state_from_sgt(
@@ -128,7 +128,7 @@ def test_cards_share_same_daily_load_across_segments(_mock_today):
         state, selected_group_ids=None, selected_product_ids=None, query=None
     )["items"]
     joao = [c for c in cards if "João" in c["employee_nome"]]
-    assert len(joao) == 2
-    for card in joao:
-        assert card["carga_diaria"]["horas"] == 9.0
-        assert card["carga_diaria"]["situacao"] == "atencao"
+    assert len(joao) == 1
+    assert joao[0]["carga_diaria"]["horas"] == 9.0
+    assert joao[0]["carga_diaria"]["situacao"] == "atencao"
+    assert joao[0]["horas_apropriadas"] == 9.0

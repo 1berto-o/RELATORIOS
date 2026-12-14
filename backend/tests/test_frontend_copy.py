@@ -43,7 +43,9 @@ def test_app_tsx_without_redundant_copy():
     assert "atendimento-hours" in content
     assert "Meta (atendimento)" in content
     assert "consultant-metrics" in content
-    assert "Horas apropriadas no recorte" in content
+    assert "Horas apropriadas no filtro atual" in content
+    assert "Recorte {" not in content
+    assert "consultant-segment-hint" not in content
     assert "hoursSituacaoClass" in content
     assert "card-grid consultants" in content
     assert "sortCompaniesByIrregularity" in content

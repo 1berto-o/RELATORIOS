@@ -1,4 +1,4 @@
-"""Cards gerenciais de consultores (segmentação por projeto + horas apropriadas)."""
+"""Cards gerenciais de consultores (um card por funcionário + horas apropriadas)."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from app.services.simple_store import (
 
 NO_SEGMENT = "__geral__"
 
-API_BUILD_ID = "2.5.1-irregularity-ui"
+API_BUILD_ID = "2.5.2-consolidate-cards"
 
 
 @dataclass
@@ -87,7 +87,8 @@ def build_consultant_cards(
         if (selected_group_ids is not None or selected_product_ids is not None) and not companies:
             continue
 
-        segments: dict[str, _SegmentBucket] = defaultdict(
+        # Acumula por projeto só para rotular o card; a saída é sempre 1 card/pessoa.
+        by_product: dict[str, _SegmentBucket] = defaultdict(
             lambda: _SegmentBucket(set(), set(), set())
         )
         for company in companies:
@@ -95,34 +96,47 @@ def build_consultant_cards(
                 if att.atendimento_id not in eligible_ids:
                     continue
                 pid = att.produto_id or NO_SEGMENT
-                bucket = segments[pid]
+                bucket = by_product[pid]
                 bucket.atendimento_ids.add(att.atendimento_id)
                 bucket.company_keys.add(company.company_key)
                 if is_attendance_irregular(att, today=today):
                     bucket.irregular_ids.add(att.atendimento_id)
 
-        if not segments:
+        if not by_product:
             continue
 
-        split = employee.id != UNASSIGNED_EMPLOYEE_ID and len(segments) > 1
-        if not split:
-            pid_key = next(iter(segments))
-            merged = _SegmentBucket(set(), set(), set())
-            for bucket in segments.values():
-                merged.atendimento_ids |= bucket.atendimento_ids
-                merged.company_keys |= bucket.company_keys
-                merged.irregular_ids |= bucket.irregular_ids
-            segments = {pid_key: merged}
+        merged = _SegmentBucket(set(), set(), set())
+        for bucket in by_product.values():
+            merged.atendimento_ids |= bucket.atendimento_ids
+            merged.company_keys |= bucket.company_keys
+            merged.irregular_ids |= bucket.irregular_ids
 
-        ordered_pids = sorted(
-            segments.keys(),
+        product_pids = sorted(
+            (p for p in by_product.keys() if p != NO_SEGMENT),
             key=lambda p: (
                 products_by_id.get(p).nome.casefold()
                 if p in products_by_id and products_by_id.get(p)
                 else p
             ),
         )
-        seg_total = len(ordered_pids)
+
+        if len(product_pids) == 1:
+            only_pid = product_pids[0]
+            prod = products_by_id.get(only_pid)
+            segment_id = only_pid
+            segment_label = prod.nome if prod else "Projeto"
+        elif len(product_pids) == 0:
+            segment_id = None
+            segment_label = (
+                employee.nome
+                if employee.id == UNASSIGNED_EMPLOYEE_ID
+                else "Sem projeto classificado"
+            )
+        else:
+            # Vários projetos no filtro: consolidar, sem “Recorte N/M”.
+            segment_id = None
+            segment_label = "Visão geral"
+
         carga = (
             carga_diaria_payload(
                 employee_id=employee.id,
@@ -133,60 +147,45 @@ def build_consultant_cards(
             else None
         )
 
-        for seg_index, pid in enumerate(ordered_pids, start=1):
-            bucket = segments[pid]
-            prod = products_by_id.get(pid) if pid != NO_SEGMENT else None
-            segment_label = (
-                prod.nome
-                if prod
-                else (
-                    "Sem projeto classificado"
-                    if pid == NO_SEGMENT
-                    else employee.nome
-                    if employee.id == UNASSIGNED_EMPLOYEE_ID
-                    else "Projeto"
-                )
-            )
-            scoped = iter_trusted_launches(
-                launches,
-                eligible_atendimento_ids=eligible_ids,
-                colab_to_employee=colab_to_employee,
-                employee_id=employee.id,
-                atendimento_ids=bucket.atendimento_ids,
-            )
-            horas, horas_status = sum_launch_hours(scoped)
-            hours_source = "sgt_producao_apropriada" if state.source_kind == "sgt" else None
-            if state.source_kind != "sgt":
-                horas_status = "unavailable"
-                horas = None
+        scoped = iter_trusted_launches(
+            launches,
+            eligible_atendimento_ids=eligible_ids,
+            colab_to_employee=colab_to_employee,
+            employee_id=employee.id,
+            atendimento_ids=merged.atendimento_ids,
+        )
+        horas, horas_status = sum_launch_hours(scoped)
+        hours_source = "sgt_producao_apropriada" if state.source_kind == "sgt" else None
+        if state.source_kind != "sgt":
+            horas_status = "unavailable"
+            horas = None
 
-            total_atd = len(bucket.atendimento_ids)
-            irregulares = len(bucket.irregular_ids & bucket.atendimento_ids)
-            ratio = irregularity_ratio(irregulares, total_atd)
-            card_id = f"{employee.id}|{pid}"
-            items.append(
-                {
-                    "card_id": card_id,
-                    "employee_id": employee.id,
-                    "employee_nome": employee.nome,
-                    "sem_consultor": employee.id == UNASSIGNED_EMPLOYEE_ID,
-                    "segment_type": "projeto",
-                    "segment_id": pid if pid != NO_SEGMENT else None,
-                    "segment_label": segment_label,
-                    "segment_index": seg_index if seg_total > 1 else None,
-                    "segment_total": seg_total if seg_total > 1 else None,
-                    "atendimentos_count": total_atd,
-                    "atendimentos_irregulares": irregulares,
-                    "irregularidade_ratio": ratio,
-                    "irregularidade_pct": None if ratio is None else round(ratio * 100.0, 4),
-                    "nome_alerta": nome_alerta_from_ratio(ratio),
-                    "empresas_count": len(bucket.company_keys),
-                    "horas_apropriadas": horas,
-                    "horas_status": horas_status,
-                    "horas_fonte": hours_source,
-                    "carga_diaria": carga,
-                }
-            )
+        total_atd = len(merged.atendimento_ids)
+        irregulares = len(merged.irregular_ids & merged.atendimento_ids)
+        ratio = irregularity_ratio(irregulares, total_atd)
+        items.append(
+            {
+                "card_id": employee.id,
+                "employee_id": employee.id,
+                "employee_nome": employee.nome,
+                "sem_consultor": employee.id == UNASSIGNED_EMPLOYEE_ID,
+                "segment_type": "projeto",
+                "segment_id": segment_id,
+                "segment_label": segment_label,
+                "segment_index": None,
+                "segment_total": None,
+                "atendimentos_count": total_atd,
+                "atendimentos_irregulares": irregulares,
+                "irregularidade_ratio": ratio,
+                "irregularidade_pct": None if ratio is None else round(ratio * 100.0, 4),
+                "nome_alerta": nome_alerta_from_ratio(ratio),
+                "empresas_count": len(merged.company_keys),
+                "horas_apropriadas": horas,
+                "horas_status": horas_status,
+                "horas_fonte": hours_source,
+                "carga_diaria": carga,
+            }
+        )
 
     items.sort(
         key=lambda row: (
