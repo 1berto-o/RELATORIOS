@@ -49,6 +49,13 @@ def test_app_tsx_without_redundant_copy():
     assert "sortCompaniesByIrregularity" in content
     assert "name-alerta-vermelho" in content
     assert "name-alerta-amarelo" in content
+    irreg = (
+        Path(__file__).resolve().parents[2] / "frontend" / "src" / "irregularity.ts"
+    ).read_text(encoding="utf-8")
+    assert "attendanceRemainingDays" in irreg
+    assert "sortAttendancesByDeliveryOrder" in irreg
+    assert "sb.ratio !== sa.ratio" not in irreg
+    assert "Math.min" in irreg
     # goBack limpa seleção e pesquisa, preservando grupos/projetos.
     assert "function goBack()" in content
     go_back = content.split("function goBack()", 1)[1].split("function ", 1)[0]

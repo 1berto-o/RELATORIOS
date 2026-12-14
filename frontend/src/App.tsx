@@ -902,8 +902,9 @@ export default function App() {
               .filter((c) => c.atendimentos.length > 0);
           }
           if (!cancelled) {
-            setEmpresas(sortCompaniesByIrregularity(items));
-            setTodayIso(todaySaoPauloIso());
+            const today = todaySaoPauloIso();
+            setEmpresas(sortCompaniesByIrregularity(items, today));
+            setTodayIso(today);
           }
         } catch (err) {
           if (!cancelled) {
@@ -1039,8 +1040,9 @@ export default function App() {
           }))
           .filter((c) => c.atendimentos.length > 0);
       }
-      setEmpresas(sortCompaniesByIrregularity(items));
-      setTodayIso(todaySaoPauloIso());
+      const today = todaySaoPauloIso();
+      setEmpresas(sortCompaniesByIrregularity(items, today));
+      setTodayIso(today);
       setScreen("empresas");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Falha ao carregar empresas.");
