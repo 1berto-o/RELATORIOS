@@ -25,6 +25,7 @@ import {
   statusFromRemaining,
   todaySaoPauloIso,
 } from "./countdown";
+import { sortCompaniesByIrregularity } from "./irregularity";
 import {
   filterEmpresasByQuery,
   filterProductsByQuery,
@@ -901,7 +902,7 @@ export default function App() {
               .filter((c) => c.atendimentos.length > 0);
           }
           if (!cancelled) {
-            setEmpresas(items);
+            setEmpresas(sortCompaniesByIrregularity(items));
             setTodayIso(todaySaoPauloIso());
           }
         } catch (err) {
@@ -1038,7 +1039,7 @@ export default function App() {
           }))
           .filter((c) => c.atendimentos.length > 0);
       }
-      setEmpresas(items);
+      setEmpresas(sortCompaniesByIrregularity(items));
       setTodayIso(todaySaoPauloIso());
       setScreen("empresas");
     } catch (err) {
@@ -1052,6 +1053,8 @@ export default function App() {
     setError(null);
     setScreen("funcionarios");
     setSelectedFunc(null);
+    setSelectedEmployeeId(null);
+    setQuery("");
     setEmpresas([]);
     setViewSegmentProductId(null);
   }
@@ -1478,7 +1481,17 @@ export default function App() {
                           }
                         >
                           <div className="consultant-card-top">
-                            <span className="consultant-name">{card.employee_nome}</span>
+                            <span
+                              className={`consultant-name${
+                                card.nome_alerta === "vermelho"
+                                  ? " name-alerta-vermelho"
+                                  : card.nome_alerta === "amarelo"
+                                    ? " name-alerta-amarelo"
+                                    : ""
+                              }`}
+                            >
+                              {card.employee_nome}
+                            </span>
                             {multiSegment ? (
                               <span className="consultant-segment-hint">
                                 Recorte {card.segment_index}/{card.segment_total}

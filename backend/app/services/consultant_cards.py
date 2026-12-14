@@ -6,6 +6,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 
+from app.services.deadline import today_sao_paulo
+from app.services.irregularity import is_attendance_irregular, nome_alerta_from_ratio, irregularity_ratio
 from app.services.producao_hours import (
     carga_diaria_payload,
     daily_hours_by_employee,
@@ -23,13 +25,14 @@ from app.services.simple_store import (
 
 NO_SEGMENT = "__geral__"
 
-API_BUILD_ID = "2.5.0-attendance-hours"
+API_BUILD_ID = "2.5.1-irregularity-ui"
 
 
 @dataclass
 class _SegmentBucket:
     atendimento_ids: set[str]
     company_keys: set[str]
+    irregular_ids: set[str]
 
 
 def build_consultant_cards(
@@ -61,6 +64,7 @@ def build_consultant_cards(
         if state.source_kind == "sgt"
         else {}
     )
+    today = today_sao_paulo()
 
     items: list[dict[str, Any]] = []
 
@@ -84,7 +88,7 @@ def build_consultant_cards(
             continue
 
         segments: dict[str, _SegmentBucket] = defaultdict(
-            lambda: _SegmentBucket(set(), set())
+            lambda: _SegmentBucket(set(), set(), set())
         )
         for company in companies:
             for att in company.atendimentos:
@@ -94,6 +98,8 @@ def build_consultant_cards(
                 bucket = segments[pid]
                 bucket.atendimento_ids.add(att.atendimento_id)
                 bucket.company_keys.add(company.company_key)
+                if is_attendance_irregular(att, today=today):
+                    bucket.irregular_ids.add(att.atendimento_id)
 
         if not segments:
             continue
@@ -101,10 +107,11 @@ def build_consultant_cards(
         split = employee.id != UNASSIGNED_EMPLOYEE_ID and len(segments) > 1
         if not split:
             pid_key = next(iter(segments))
-            merged = _SegmentBucket(set(), set())
+            merged = _SegmentBucket(set(), set(), set())
             for bucket in segments.values():
                 merged.atendimento_ids |= bucket.atendimento_ids
                 merged.company_keys |= bucket.company_keys
+                merged.irregular_ids |= bucket.irregular_ids
             segments = {pid_key: merged}
 
         ordered_pids = sorted(
@@ -153,6 +160,9 @@ def build_consultant_cards(
                 horas_status = "unavailable"
                 horas = None
 
+            total_atd = len(bucket.atendimento_ids)
+            irregulares = len(bucket.irregular_ids & bucket.atendimento_ids)
+            ratio = irregularity_ratio(irregulares, total_atd)
             card_id = f"{employee.id}|{pid}"
             items.append(
                 {
@@ -165,7 +175,11 @@ def build_consultant_cards(
                     "segment_label": segment_label,
                     "segment_index": seg_index if seg_total > 1 else None,
                     "segment_total": seg_total if seg_total > 1 else None,
-                    "atendimentos_count": len(bucket.atendimento_ids),
+                    "atendimentos_count": total_atd,
+                    "atendimentos_irregulares": irregulares,
+                    "irregularidade_ratio": ratio,
+                    "irregularidade_pct": None if ratio is None else round(ratio * 100.0, 4),
+                    "nome_alerta": nome_alerta_from_ratio(ratio),
                     "empresas_count": len(bucket.company_keys),
                     "horas_apropriadas": horas,
                     "horas_status": horas_status,

@@ -46,3 +46,13 @@ def test_app_tsx_without_redundant_copy():
     assert "Horas apropriadas no recorte" in content
     assert "hoursSituacaoClass" in content
     assert "card-grid consultants" in content
+    assert "sortCompaniesByIrregularity" in content
+    assert "name-alerta-vermelho" in content
+    assert "name-alerta-amarelo" in content
+    # goBack limpa seleção e pesquisa, preservando grupos/projetos.
+    assert "function goBack()" in content
+    go_back = content.split("function goBack()", 1)[1].split("function ", 1)[0]
+    assert 'setSelectedEmployeeId(null)' in go_back
+    assert 'setQuery("")' in go_back
+    assert "setSelectedGroupIds" not in go_back
+    assert "setSelectedProductIds" not in go_back

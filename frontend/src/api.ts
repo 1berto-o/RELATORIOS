@@ -136,6 +136,10 @@ export type ConsultantCard = {
   segment_index: number | null;
   segment_total: number | null;
   atendimentos_count: number;
+  atendimentos_irregulares?: number;
+  irregularidade_ratio?: number | null;
+  irregularidade_pct?: number | null;
+  nome_alerta?: "vermelho" | "amarelo" | null;
   empresas_count: number;
   horas_apropriadas: number | null;
   horas_status: string;

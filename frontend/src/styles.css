@@ -760,6 +760,14 @@ input {
   word-break: break-word;
 }
 
+.consultant-name.name-alerta-vermelho {
+  color: #9b1c1c;
+}
+
+.consultant-name.name-alerta-amarelo {
+  color: #8a5a00;
+}
+
 .consultant-segment-hint {
   font-size: 0.7rem;
   font-weight: 600;

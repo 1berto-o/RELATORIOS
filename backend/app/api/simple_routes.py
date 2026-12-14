@@ -16,6 +16,7 @@ from app.services.attendance_hours import (
 )
 from app.services.consultant_cards import API_BUILD_ID, build_consultant_cards
 from app.services.deadline import compute_deadline, today_sao_paulo
+from app.services.irregularity import company_irregularity_sort_key
 from app.services.product_catalog import default_selected_ids
 from app.services.service_groups import (
     SERVICE_GROUPS,
@@ -617,6 +618,13 @@ def list_empresas(
     scoped_count = len(companies)
     companies = filter_companies_by_name_query(companies, q)
     today = today_sao_paulo()
+    companies = sorted(
+        companies,
+        key=lambda c: (
+            *company_irregularity_sort_key(c.atendimentos, today=today),
+            c.nome.casefold(),
+        ),
+    )
     atd_ids = {
         a.atendimento_id for c in companies for a in c.atendimentos
     }
