@@ -10,6 +10,11 @@ from threading import Lock
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 
 from app.core.config import Settings, get_settings
+from app.services.attendance_hours import (
+    build_attendance_hours_payload,
+    hours_consumed_by_attendance,
+)
+from app.services.consultant_cards import API_BUILD_ID, build_consultant_cards
 from app.services.deadline import compute_deadline, today_sao_paulo
 from app.services.product_catalog import default_selected_ids
 from app.services.service_groups import (
@@ -25,7 +30,6 @@ from app.services.service_groups import (
     product_with_groups_dict,
     products_for_group,
 )
-from app.services.consultant_cards import API_BUILD_ID, build_consultant_cards
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
 from app.services.sgt_sync import sync_from_sgt
 from app.services.simple_excel import load_workbook_bytes
@@ -58,12 +62,26 @@ def _serialize_attendance(
     *,
     today: date | None = None,
     products_by_id: dict | None = None,
+    consumed_by_atd: dict[str, tuple[float | None, str]] | None = None,
+    source_kind: str | None = None,
 ) -> dict:
     prazo = compute_deadline(a.data_execucao, a.porte, today=today)
     grupos = [
         {"id": g.id, "nome": g.nome}
         for g in groups_for_attendance(a, products_by_id=products_by_id)
     ]
+    if consumed_by_atd is not None and a.atendimento_id in consumed_by_atd:
+        consumidas, hours_status = consumed_by_atd[a.atendimento_id]
+    elif consumed_by_atd is not None:
+        consumidas, hours_status = 0.0, "no_launches"
+    else:
+        consumidas, hours_status = None, "unavailable"
+    horas = build_attendance_hours_payload(
+        a.porte,
+        consumidas=consumidas,
+        hours_status=hours_status,
+        source_kind=source_kind,
+    )
     return {
         "atendimento_id": a.atendimento_id,
         "porte": a.porte or "Não informado",
@@ -85,6 +103,7 @@ def _serialize_attendance(
         "grupos": grupos,
         "nao_classificado": len(grupos) == 0,
         "prazo": prazo,
+        "horas": horas,
     }
 
 
@@ -93,9 +112,17 @@ def _serialize_company(
     *,
     today: date | None = None,
     products_by_id: dict | None = None,
+    consumed_by_atd: dict[str, tuple[float | None, str]] | None = None,
+    source_kind: str | None = None,
 ) -> dict:
     atendimentos = [
-        _serialize_attendance(a, today=today, products_by_id=products_by_id)
+        _serialize_attendance(
+            a,
+            today=today,
+            products_by_id=products_by_id,
+            consumed_by_atd=consumed_by_atd,
+            source_kind=source_kind,
+        )
         for a in c.atendimentos
     ]
     return {
@@ -203,6 +230,7 @@ def meta() -> dict:
             "funcionarios_catalogo": True,
             "funcionarios_cards": True,
             "carga_diaria": True,
+            "horas_por_atendimento": True,
         },
     }
 
@@ -589,6 +617,13 @@ def list_empresas(
     scoped_count = len(companies)
     companies = filter_companies_by_name_query(companies, q)
     today = today_sao_paulo()
+    atd_ids = {
+        a.atendimento_id for c in companies for a in c.atendimentos
+    }
+    consumed_by_atd = hours_consumed_by_attendance(
+        state.production_launches,
+        atendimento_ids=atd_ids,
+    )
     return {
         "funcionario": {
             "id": employee.id,
@@ -601,6 +636,13 @@ def list_empresas(
         "produto_ids": sorted(selected) if selected is not None else None,
         "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
         "items": [
-            _serialize_company(c, today=today, products_by_id=products) for c in companies
+            _serialize_company(
+                c,
+                today=today,
+                products_by_id=products,
+                consumed_by_atd=consumed_by_atd,
+                source_kind=state.source_kind,
+            )
+            for c in companies
         ],
     }

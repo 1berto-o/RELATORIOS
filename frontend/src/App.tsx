@@ -75,6 +75,20 @@ function statusClass(status: string): string {
   return "badge-none";
 }
 
+function hoursSituacaoClass(situacao: string | undefined): string {
+  if (situacao === "excedido") return "hours-excedido";
+  if (situacao === "proximo" || situacao === "na_meta") return "hours-proximo";
+  if (situacao === "dentro") return "hours-dentro";
+  if (situacao === "porte_pendente") return "hours-pendente";
+  return "hours-muted";
+}
+
+function formatHoursValue(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  const rounded = Math.round(value * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, "");
+}
+
 function AttendanceBlock({
   a,
   showIndex,
@@ -91,6 +105,7 @@ function AttendanceBlock({
   const iniciada = Boolean(a.data_execucao);
   const due = a.prazo.data_final_prevista;
   const podeCalcular = Boolean(iniciada && due);
+  const horas = a.horas;
 
   let status = "none";
   let contagem: string | null = null;
@@ -153,6 +168,12 @@ function AttendanceBlock({
             <span className="meta-value">Não classificado nos 9 grupos oficiais</span>
           </div>
         ) : null}
+        {a.responsavel_estimado_nome ? (
+          <div>
+            <span className="meta-label">Responsável estimado</span>
+            <span className="meta-value">{a.responsavel_estimado_nome}</span>
+          </div>
+        ) : null}
         {a.titulo ? (
           <div>
             <span className="meta-label">Título</span>
@@ -160,6 +181,48 @@ function AttendanceBlock({
           </div>
         ) : null}
       </div>
+
+      {horas ? (
+        <div className={`atendimento-hours ${hoursSituacaoClass(horas.situacao)}`}>
+          <div className="hours-grid">
+            <div>
+              <span className="meta-label">Meta (atendimento)</span>
+              <span className="meta-value">
+                {horas.horas_previstas != null
+                  ? `${formatHoursValue(horas.horas_previstas)} h`
+                  : "Pendente"}
+              </span>
+            </div>
+            <div>
+              <span className="meta-label">Consumidas</span>
+              <span className="meta-value">
+                {horas.horas_consumidas != null
+                  ? `${formatHoursValue(horas.horas_consumidas)} h`
+                  : "—"}
+              </span>
+            </div>
+            <div>
+              <span className="meta-label">Restantes</span>
+              <span className="meta-value">
+                {horas.horas_restantes != null
+                  ? `${formatHoursValue(horas.horas_restantes)} h`
+                  : "—"}
+              </span>
+            </div>
+            <div>
+              <span className="meta-label">Consumo</span>
+              <span className="meta-value">
+                {horas.percentual_consumido != null
+                  ? `${formatHoursValue(horas.percentual_consumido)}%`
+                  : "—"}
+              </span>
+            </div>
+          </div>
+          <p className="hours-situacao" role="status">
+            {horas.situacao_label}
+          </p>
+        </div>
+      ) : null}
 
       <div className="prazo-row">
         {podeCalcular && contagem ? (
@@ -1280,13 +1343,13 @@ export default function App() {
               )}
               {cardsSummary?.horas_apropriadas_total != null ? (
                 <span className="manager-strip-hours">
-                  {formatHorasApropriadas(cardsSummary.horas_apropriadas_total)} h apropriadas no
-                  escopo
-                  {cardsSummary.horas_status === "partial" ? " (parcial)" : ""}
+                  {formatHorasApropriadas(cardsSummary.horas_apropriadas_total)} h apropriadas
+                  (soma de lançamentos no escopo)
+                  {cardsSummary.horas_status === "partial" ? " · parcial" : ""}
                 </span>
               ) : (
                 <span className="manager-strip-muted">
-                  Horas apropriadas:{" "}
+                  Lançamentos SGT:{" "}
                   {horasStatusLabel(cardsSummary?.horas_status ?? "unavailable", sourceKind)}
                 </span>
               )}
@@ -1414,25 +1477,23 @@ export default function App() {
                           ) : null}
                         </div>
                         <div className="consultant-hours-main">
-                          {card.horas_status === "calculated" ||
-                          card.horas_status === "partial" ? (
-                            <span className="consultant-hours-value">
-                              {formatHorasApropriadas(card.horas_apropriadas)} h
-                              <span className="consultant-hours-caption">
-                                {" "}
-                                apropriadas
-                                {card.horas_status === "partial" ? " (parcial)" : ""}
-                              </span>
+                          <span className="consultant-hours-value">
+                            {card.atendimentos_count}
+                            <span className="consultant-hours-caption">
+                              {" "}
+                              {card.atendimentos_count === 1 ? "atendimento" : "atendimentos"}
                             </span>
-                          ) : (
-                            <span className="consultant-hours-unavailable">
-                              {horasStatusLabel(card.horas_status, sourceKind)}
-                            </span>
-                          )}
+                          </span>
                         </div>
                         <p className="consultant-meta">
-                          {card.atendimentos_count}{" "}
-                          {card.atendimentos_count === 1 ? "atendimento" : "atendimentos"}
+                          {card.horas_status === "calculated" || card.horas_status === "partial"
+                            ? `${formatHorasApropriadas(card.horas_apropriadas)} h lançadas no recorte${
+                                card.horas_status === "partial" ? " (parcial)" : ""
+                              }`
+                            : horasStatusLabel(card.horas_status, sourceKind)}
+                          {" · "}
+                          {card.empresas_count}{" "}
+                          {card.empresas_count === 1 ? "empresa" : "empresas"}
                         </p>
                         {card.carga_diaria &&
                         (card.carga_diaria.situacao === "atencao" ||
@@ -1441,7 +1502,11 @@ export default function App() {
                             className={`consultant-daily consultant-daily-${card.carga_diaria.situacao}`}
                             role="status"
                           >
-                            {card.carga_diaria.label}
+                            Carga diária: {card.carga_diaria.label}
+                          </p>
+                        ) : card.carga_diaria && card.carga_diaria.situacao === "normal" ? (
+                          <p className="consultant-daily consultant-daily-normal" role="status">
+                            Carga diária: {card.carga_diaria.label}
                           </p>
                         ) : null}
                       </button>

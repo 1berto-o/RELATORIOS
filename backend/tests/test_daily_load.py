@@ -18,10 +18,12 @@ from test_sgt_sync import _atd, _prod
 
 
 def test_classify_daily_thresholds():
+    assert classify_daily_load(0) == "normal"
     assert classify_daily_load(8) == "normal"
     assert classify_daily_load(8.01) == "atencao"
     assert classify_daily_load(10) == "atencao"
     assert classify_daily_load(10.01) == "excesso"
+    assert classify_daily_load(12) == "excesso"
 
 
 def test_daily_hours_by_date_not_accumulated():

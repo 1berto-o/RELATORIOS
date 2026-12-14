@@ -242,6 +242,27 @@ export type GruposResp = {
   items: GrupoServico[];
 };
 
+export type AtendimentoHoras = {
+  porte_origem?: string;
+  porte_categoria: "micro" | "pequena" | "demais" | null;
+  porte_label?: string | null;
+  horas_previstas: number | null;
+  horas_consumidas: number | null;
+  horas_restantes: number | null;
+  percentual_consumido: number | null;
+  situacao: string;
+  situacao_label: string;
+  horas_status?: string;
+  horas_fonte?: string | null;
+  porte_pendente?: boolean;
+  meta_regra?: {
+    micro: number;
+    pequena: number;
+    demais: number;
+    proximo_pct: number;
+  };
+};
+
 export type AtendimentoPrazo = {
   atendimento_id: string;
   porte: string;
@@ -261,6 +282,7 @@ export type AtendimentoPrazo = {
   grupos?: ProdutoGrupo[];
   nao_classificado?: boolean;
   prazo: PrazoInfo;
+  horas?: AtendimentoHoras | null;
 };
 
 export type EmpresaCard = {

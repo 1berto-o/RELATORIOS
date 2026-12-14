@@ -759,6 +759,12 @@ input {
   border: 1px solid transparent;
 }
 
+.consultant-daily-normal {
+  color: #1f5c3a;
+  background: #eef8f1;
+  border-color: #b7dcc5;
+}
+
 .consultant-daily-atencao {
   color: #6b4e0a;
   background: #fff8e6;
@@ -769,6 +775,54 @@ input {
   color: #7a1f28;
   background: #fff0f1;
   border-color: #e8b4b8;
+}
+
+.atendimento-hours {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.65rem 0.75rem;
+  background: #f8fafb;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.atendimento-hours .hours-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.55rem 0.75rem;
+}
+
+@media (max-width: 720px) {
+  .atendimento-hours .hours-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.hours-situacao {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.atendimento-hours.hours-dentro {
+  border-color: #b7dcc5;
+  background: #f3faf6;
+}
+
+.atendimento-hours.hours-proximo {
+  border-color: #e8d49a;
+  background: #fffaf0;
+}
+
+.atendimento-hours.hours-excedido {
+  border-color: #e8b4b8;
+  background: #fff5f6;
+}
+
+.atendimento-hours.hours-pendente,
+.atendimento-hours.hours-muted {
+  border-color: #c9d2da;
+  background: #f5f7f9;
 }
 
 .consultant-unassigned {

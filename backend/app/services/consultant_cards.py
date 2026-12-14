@@ -23,7 +23,7 @@ from app.services.simple_store import (
 
 NO_SEGMENT = "__geral__"
 
-API_BUILD_ID = "2.4.0-consolidated"
+API_BUILD_ID = "2.5.0-attendance-hours"
 
 
 @dataclass

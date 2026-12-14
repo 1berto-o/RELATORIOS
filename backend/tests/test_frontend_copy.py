@@ -40,3 +40,8 @@ def test_app_tsx_without_redundant_copy():
     assert "selectProjectChip" in content
     assert "scopedProductIds" in content
     assert "incompatibleProjectSelection" in content
+    assert "atendimento-hours" in content
+    assert "Meta (atendimento)" in content
+    assert "h lançadas no recorte" in content
+    assert "consultant-daily-normal" in content
+    assert "hoursSituacaoClass" in content
