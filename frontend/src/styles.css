@@ -34,10 +34,16 @@ body,
 #root {
   margin: 0;
   min-height: 100%;
+  max-width: 100%;
+}
+
+html {
+  overflow-x: clip;
 }
 
 body {
   min-height: 100vh;
+  overflow-x: clip;
 }
 
 button,
@@ -46,9 +52,11 @@ input {
 }
 
 .app-shell {
-  max-width: min(1440px, 100%);
+  width: 100%;
+  max-width: min(1680px, 100%);
   margin: 0 auto;
-  padding: 1.1rem clamp(0.85rem, 2.5vw, 1.35rem) 2.5rem;
+  padding: 1rem clamp(0.65rem, 2vw, 1.5rem) 2.25rem;
+  min-width: 0;
 }
 
 .topbar {
@@ -97,6 +105,8 @@ input {
   padding: 0.85rem 1.2rem;
   font-weight: 600;
   cursor: pointer;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .btn-sync:hover:not(:disabled) {
@@ -162,8 +172,16 @@ input {
 }
 
 .main {
+  min-width: 0;
+  max-width: 100%;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
+}
+
+.main > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .screen-head {
@@ -229,8 +247,16 @@ input {
 
 .filter-bar {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.55rem;
   margin-bottom: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.filter-bar > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .filter-controls {
@@ -238,6 +264,8 @@ input {
   flex-wrap: wrap;
   gap: 0.65rem;
   align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .manager-strip {
@@ -252,6 +280,9 @@ input {
   color: var(--ink);
   font-size: 0.86rem;
   font-weight: 600;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .manager-strip-warn {
@@ -260,7 +291,10 @@ input {
 
 .group-project-map {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.65rem;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .group-project-block {
@@ -336,7 +370,9 @@ input {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: min(52vw, 280px);
+  max-width: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
   font-size: 0.82rem;
   font-weight: 600;
 }
@@ -352,6 +388,7 @@ input {
   position: relative;
   width: fit-content;
   max-width: 100%;
+  min-width: 0;
 }
 
 .product-filter-trigger {
@@ -364,7 +401,8 @@ input {
   background: #fff;
   cursor: pointer;
   color: var(--ink);
-  max-width: min(100%, 420px);
+  max-width: 100%;
+  min-width: 0;
 }
 
 .product-filter-trigger:hover:not(:disabled) {
@@ -389,6 +427,7 @@ input {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .product-filter-panel {
@@ -542,13 +581,15 @@ input {
 .name-search-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.55rem;
+  gap: 0.5rem;
   align-items: center;
+  min-width: 0;
 }
 
 .name-search-input {
-  flex: 1 1 240px;
-  min-width: min(100%, 220px);
+  flex: 1 1 12rem;
+  min-width: 0;
+  width: 100%;
 }
 
 .btn-clear-search,
@@ -563,6 +604,8 @@ input {
   padding: 0.65rem 0.95rem;
   cursor: pointer;
   white-space: nowrap;
+  flex: 0 1 auto;
+  max-width: 100%;
 }
 
 .btn-clear-filters {
@@ -590,7 +633,10 @@ input {
 }
 
 .search {
-  flex: 1 1 260px;
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 0.75rem 1.05rem;
@@ -605,16 +651,21 @@ input {
 
 .card-grid {
   display: grid;
-  gap: 1rem;
+  gap: 0.65rem;
+  min-width: 0;
+  width: 100%;
 }
 
 .card-grid.employees,
 .card-grid.consultants {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  /* Grade contínua e previsível: evita expansão intrínseca > viewport. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: stretch;
 }
 
 .card-grid.companies {
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .person-card {
@@ -677,46 +728,92 @@ input {
   text-align: left;
   border: 1px solid var(--line);
   background: var(--surface);
-  border-radius: var(--radius);
-  padding: 0.95rem 1rem;
+  border-radius: 12px;
+  padding: 0.7rem 0.8rem;
   cursor: pointer;
-  box-shadow: var(--shadow);
+  box-shadow: 0 4px 12px rgba(20, 33, 43, 0.05);
   display: grid;
-  gap: 0.45rem;
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  gap: 0.4rem;
+  min-width: 0;
+  width: 100%;
+  align-content: start;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .consultant-card:hover {
   border-color: var(--brand);
-  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(20, 33, 43, 0.08);
 }
 
 .consultant-card-top {
   display: grid;
-  gap: 0.2rem;
+  gap: 0.12rem;
+  min-width: 0;
 }
 
 .consultant-name {
-  font-size: 1.12rem;
+  font-size: 0.98rem;
   font-weight: 750;
   line-height: 1.25;
   color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .consultant-segment-hint {
-  font-size: 0.74rem;
+  font-size: 0.7rem;
   font-weight: 600;
   color: var(--muted);
 }
 
 .consultant-project {
-  font-size: 0.84rem;
+  font-size: 0.76rem;
   color: var(--brand-deep);
-  line-height: 1.35;
+  line-height: 1.3;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.consultant-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.consultant-metric {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.28rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  line-height: 1.25;
+  min-width: 0;
+}
+
+.consultant-metric strong {
+  font-size: 1.12rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--brand-deep);
+  letter-spacing: -0.02em;
+}
+
+.consultant-metric-hours strong {
+  font-size: 0.95rem;
+  font-weight: 750;
+}
+
+.consultant-metric-muted {
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 600;
 }
 
 .consultant-hours-main {
@@ -751,12 +848,14 @@ input {
 }
 
 .consultant-daily {
-  margin: 0.15rem 0 0;
-  font-size: 0.8rem;
+  margin: 0;
+  font-size: 0.74rem;
   font-weight: 650;
-  padding: 0.35rem 0.5rem;
+  padding: 0.28rem 0.45rem;
   border-radius: 8px;
   border: 1px solid transparent;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
 .consultant-daily-normal {
@@ -994,9 +1093,103 @@ input {
     width: 100%;
   }
 
+  .action-row {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .action-row > * {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
   .manager-strip {
     flex-direction: column;
     align-items: flex-start;
     gap: 0.35rem;
+  }
+
+  .filter-controls {
+    flex-direction: column;
+  }
+
+  .filter-controls > * {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .name-search-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .btn-clear-search,
+  .btn-clear-filters {
+    width: 100%;
+    text-align: center;
+    white-space: normal;
+  }
+
+  .brand {
+    font-size: clamp(1.55rem, 8vw, 2rem);
+  }
+}
+
+@media (max-width: 479px) {
+  .card-grid.consultants {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.45rem;
+  }
+
+  .search,
+  .name-search-input {
+    border-radius: 12px;
+  }
+}
+
+@media (min-width: 480px) {
+  .card-grid.consultants,
+  .card-grid.employees {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .card-grid.companies {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 768px) {
+  .card-grid.consultants,
+  .card-grid.employees {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .card-grid.companies {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1100px) {
+  .card-grid.consultants,
+  .card-grid.employees {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .card-grid.companies {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1400px) {
+  .card-grid.consultants,
+  .card-grid.employees {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1600px) {
+  .card-grid.consultants,
+  .card-grid.employees {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 }
