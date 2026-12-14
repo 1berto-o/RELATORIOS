@@ -52,7 +52,25 @@ def test_app_tsx_without_redundant_copy():
     # goBack limpa seleção e pesquisa, preservando grupos/projetos.
     assert "function goBack()" in content
     go_back = content.split("function goBack()", 1)[1].split("function ", 1)[0]
-    assert 'setSelectedEmployeeId(null)' in go_back
+    assert "setSelectedEmployeeId(null)" in go_back
     assert 'setQuery("")' in go_back
     assert "setSelectedGroupIds" not in go_back
     assert "setSelectedProductIds" not in go_back
+
+
+def test_mobile_css_single_consultant_column():
+    css = (
+        Path(__file__).resolve().parents[2] / "frontend" / "src" / "styles.css"
+    ).read_text(encoding="utf-8")
+    assert "@media (max-width: 767px)" in css
+    mobile = css.split("@media (max-width: 767px)", 1)[1].split("@media (min-width: 768px)", 1)[0]
+    assert "grid-template-columns: minmax(0, 1fr)" in mobile
+    assert ".card-grid.consultants" in mobile
+    # Desktop multi-col preservado a partir de 768px (sem regra 2-col em 480px).
+    assert "@media (min-width: 768px)" in css
+    assert "@media (min-width: 1100px)" in css
+    desktop_768 = css.split("@media (min-width: 768px)", 1)[1].split(
+        "@media (min-width: 1100px)", 1
+    )[0]
+    assert "repeat(3, minmax(0, 1fr))" in desktop_768
+    assert "@media (min-width: 480px)" not in css
