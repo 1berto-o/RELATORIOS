@@ -29,3 +29,12 @@ services:
         value: "45"
       - key: SGT_PAGE_LIMIT
         value: "100"
+      # Segredos definidos somente no painel do Render (nunca versionados).
+      - key: ADMIN_API_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_POOL_MAX_SIZE
+        value: "4"
+      - key: DB_SNAPSHOT_RETENTION
+        value: "3"

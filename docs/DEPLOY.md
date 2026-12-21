@@ -1,18 +1,21 @@
 # Implantação do GESTOR B+P (Cloudflare Workers + Render)
 
-Documento oficial de publicação. **A aplicação não exige autenticação.**
+Documento oficial de publicação. **A consulta não exige login.**
 
-Qualquer pessoa com acesso às URLs poderá consultar os dados carregados e enviar planilhas Excel.
+Qualquer pessoa com acesso às URLs pode consultar os dados. Sincronização, importação,
+limpeza, backup e restauração exigem o segredo administrativo `ADMIN_API_TOKEN` e são
+executados pela ferramenta local `tools/gestor_admin.py` (ver `docs/PERSISTENCIA_E_BACKUP.md`).
 
 ## 1. Arquitetura
 
 | Camada | Plataforma | Função |
 |--------|------------|--------|
 | Frontend | Cloudflare Workers (Static Assets) | Site estático React/Vite |
-| Backend | Render (Web Service) | API FastAPI em memória |
+| Backend | Render (Web Service, Free) | API FastAPI; memória = cache do snapshot ativo |
+| Banco | Neon PostgreSQL (Free) | Snapshots versionados (fonte dos dados) |
 | Código | GitHub | Repositório |
 
-Não há banco de dados. A planilha fica só na memória do processo da API.
+Sem `DATABASE_URL`, a API funciona em modo memória (dados perdidos a cada reinício).
 
 ## 2. Fluxo único de publicação do frontend (obrigatório)
 
@@ -104,6 +107,10 @@ Variáveis:
 | `SGT_API_BASE_URL` | Não | padrão `https://api.sgt.isitics.com` |
 | `SGT_HTTP_TIMEOUT` | Não | padrão `45` |
 | `SGT_PAGE_LIMIT` | Não | padrão `100` |
+| `ADMIN_API_TOKEN` | Para operações administrativas | ≥ 32 caracteres; sem ele toda rota administrativa responde 503 |
+| `DATABASE_URL` | Para persistência | connection string do Neon (somente no painel do Render) |
+| `DB_POOL_MAX_SIZE` | Não | padrão `4` |
+| `DB_SNAPSHOT_RETENTION` | Não | snapshots concluídos mantidos (padrão `3`) |
 
 Alternativa: blueprint `render.yaml` na raiz.
 
@@ -120,7 +127,9 @@ Alternativa: blueprint `render.yaml` na raiz.
 3. `GET /api/meta` → `features.funcionarios_cards` e `funcionarios_catalogo` em `true`.
 4. `GET /api/funcionarios/cards` e `/api/funcionarios/catalogo` → **200** (não 404).
 
-Após deploy que reinicia o serviço, executar **Sincronizar SGT** na UI (ou `POST /api/sync/sgt`) para repopular `production_launches` e horas/carga diária.
+Com `DATABASE_URL` configurado, o snapshot ativo é recarregado do PostgreSQL após cada
+reinício; não é necessário sincronizar de novo. A sincronização é feita com
+`python tools/gestor_admin.py sync --wait`.
 
 ## 6.1 Automação GitHub → Render (recomendado)
 
@@ -145,16 +154,17 @@ Se `main` no GitHub estiver à frente e as rotas novas continuarem em 404:
 
 ## 7. Reinício da API
 
-- Dados em memória são perdidos.
-- É necessário reimportar a planilha.
+- Com PostgreSQL: o snapshot ativo é recarregado na inicialização (primeira consulta pode
+  aguardar o cold start do Render e a retomada do Neon).
+- Sem PostgreSQL (modo memória): dados perdidos; é necessário sincronizar novamente.
 - Causas comuns no plano gratuito: sleep, redeploy, crash.
 
 ## 8. Limitações do plano gratuito
 
-- Suspensão por inatividade e cold start.
-- Sem persistência.
+- Suspensão por inatividade e cold start (Render e Neon).
+- Limites do Neon Free monitorados conforme `docs/PERSISTENCIA_E_BACKUP.md`.
 - Disponibilidade não garantida.
-- Sem autenticação: a URL é pública.
+- Consulta pública sem login; operações administrativas protegidas por segredo.
 
 ## 9. Desenvolvimento local
 
