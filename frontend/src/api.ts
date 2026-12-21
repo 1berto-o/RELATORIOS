@@ -121,8 +121,11 @@ export type Funcionario = {
 export type CargaDiaria = {
   data: string;
   horas: number | null;
+  horas_responsavel?: number | null;
+  horas_participante?: number | null;
   situacao: "normal" | "atencao" | "excesso" | "sem_lancamentos";
   label: string;
+  escopo?: "global";
 };
 
 export type ConsultantCard = {
@@ -143,6 +146,9 @@ export type ConsultantCard = {
   empresas_count: number;
   horas_apropriadas: number | null;
   horas_status: string;
+  horas_responsavel?: number | null;
+  horas_participante?: number | null;
+  horas_total_envolvido?: number | null;
   horas_fonte?: string | null;
   carga_diaria?: CargaDiaria | null;
 };
@@ -153,6 +159,9 @@ export type ConsultantCardsSummary = {
   atendimentos_elegiveis: number;
   horas_apropriadas_total: number | null;
   horas_status: string;
+  horas_responsavel_total?: number | null;
+  horas_participante_total?: number | null;
+  horas_fora_dos_cards?: number | null;
   horas_fonte?: string | null;
   lancamentos_contabilizados: number;
 };
@@ -259,6 +268,8 @@ export type AtendimentoHoras = {
   horas_status?: string;
   horas_fonte?: string | null;
   porte_pendente?: boolean;
+  horas_responsavel?: number | null;
+  horas_participantes?: number | null;
   meta_regra?: {
     micro: number;
     pequena: number;
@@ -375,61 +386,3 @@ export const fetchEmpresas = (
     })
   );
 };
-
-export async function importExcel(file: File) {
-  await ensureApiAwake();
-  const form = new FormData();
-  form.append("file", file, file.name);
-  return api<{
-    ok: boolean;
-    message: string;
-    source_filename: string;
-    source_kind?: string;
-    stats: Record<string, number>;
-  }>("/import", { method: "POST", body: form });
-}
-
-export async function syncSgt() {
-  await ensureApiAwake();
-  return api<{
-    ok: boolean;
-    accepted?: boolean;
-    message: string;
-    source_filename?: string;
-    source_kind?: string;
-    synced_at?: string | null;
-    stats?: Record<string, number>;
-    sync_running?: boolean;
-    sync_progress?: string | null;
-  }>("/sync/sgt", { method: "POST" });
-}
-
-/** Aguarda conclusão da sincronização em background, com progresso opcional. */
-export async function waitForSgtSync(
-  onProgress?: (status: StatusResp) => void,
-  { timeoutMs = 15 * 60 * 1000, intervalMs = 2000 }: { timeoutMs?: number; intervalMs?: number } = {}
-): Promise<StatusResp> {
-  const started = Date.now();
-  let last: StatusResp | null = null;
-  while (Date.now() - started < timeoutMs) {
-    last = await fetchStatus();
-    onProgress?.(last);
-    if (!last.sync_running) {
-      if (last.sync_last_error) {
-        throw new Error(last.sync_last_error);
-      }
-      if (!last.loaded || last.source_kind !== "sgt") {
-        throw new Error(
-          last.sync_last_error || "A sincronização SGT terminou sem carregar dados."
-        );
-      }
-      return last;
-    }
-    await new Promise((resolve) => window.setTimeout(resolve, intervalMs));
-  }
-  throw new Error(
-    last?.sync_progress
-      ? `Tempo esgotado aguardando a sincronização SGT. Último progresso: ${last.sync_progress}`
-      : "Tempo esgotado aguardando a sincronização SGT."
-  );
-}
