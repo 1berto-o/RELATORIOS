@@ -217,28 +217,74 @@ def sum_launch_hours(launches: Iterable[ProductionLaunch]) -> tuple[float | None
     return total, "calculated"
 
 
-def daily_hours_by_employee(
+@dataclass
+class DailyLoadEntry:
+    horas: float = 0.0
+    horas_responsavel: float = 0.0
+    horas_participante: float = 0.0
+    lancamentos: int = 0
+
+
+def daily_load_entries(
     launches: Iterable[ProductionLaunch],
     *,
-    eligible_atendimento_ids: set[str],
     colab_to_employee: dict[str, str],
-) -> dict[tuple[str, str], float]:
-    totals: dict[tuple[str, str], float] = {}
+    owner_colab_by_attendance: dict[str, str] | None = None,
+    eligible_atendimento_ids: set[str] | None = None,
+) -> dict[tuple[str, str], DailyLoadEntry]:
+    """Horas por (funcionário, data SP), deduplicadas por lançamento.
+
+    A carga diária é global: todos os grupos, projetos e status. `eligible_atendimento_ids`
+    existe apenas para análises pontuais e não é usado pelos cards.
+    Papel: responsável quando o funcionário é o colaborador do lançamento mais recente do
+    atendimento (estimativa); caso contrário, participante.
+    """
+    owners = owner_colab_by_attendance or {}
+    entries: dict[tuple[str, str], DailyLoadEntry] = {}
     seen: set[str] = set()
     for launch in launches:
         if launch.launch_id in seen:
             continue
-        if launch.atendimento_id not in eligible_atendimento_ids:
+        seen.add(launch.launch_id)
+        if eligible_atendimento_ids is not None and launch.atendimento_id not in eligible_atendimento_ids:
             continue
         if launch.hours is None or not launch.apropriacao_date:
             continue
         employee = colab_to_employee.get(launch.colaborador_id)
         if not employee:
             continue
-        seen.add(launch.launch_id)
-        key = (employee, launch.apropriacao_date)
-        totals[key] = totals.get(key, 0.0) + launch.hours
-    return totals
+        owner_colab = owners.get(launch.atendimento_id)
+        owner_employee = colab_to_employee.get(owner_colab) if owner_colab else None
+        entry = entries.setdefault((employee, launch.apropriacao_date), DailyLoadEntry())
+        entry.horas += launch.hours
+        entry.lancamentos += 1
+        if owner_employee == employee:
+            entry.horas_responsavel += launch.hours
+        else:
+            entry.horas_participante += launch.hours
+    return entries
+
+
+def daily_hours_by_employee(
+    launches: Iterable[ProductionLaunch],
+    *,
+    colab_to_employee: dict[str, str],
+    eligible_atendimento_ids: set[str] | None = None,
+) -> dict[tuple[str, str], float]:
+    return {
+        key: entry.horas
+        for key, entry in daily_load_entries(
+            launches,
+            colab_to_employee=colab_to_employee,
+            eligible_atendimento_ids=eligible_atendimento_ids,
+        ).items()
+    }
+
+
+def format_horas_br(hours: float) -> str:
+    """Até duas casas, vírgula decimal e sem zeros à direita (10,5 / 13 / 8,75)."""
+    text = f"{round(hours, 2):.2f}".rstrip("0").rstrip(".")
+    return text.replace(".", ",")
 
 
 def carga_diaria_payload(
@@ -246,28 +292,37 @@ def carga_diaria_payload(
     employee_id: str,
     reference_date: date | None,
     daily_totals: dict[tuple[str, str], float],
+    daily_entries: dict[tuple[str, str], DailyLoadEntry] | None = None,
 ) -> dict[str, Any] | None:
     ref = reference_date or today_sao_paulo()
     ref_iso = ref.isoformat()
     hours = daily_totals.get((employee_id, ref_iso))
+    entry = (daily_entries or {}).get((employee_id, ref_iso))
     if hours is None:
         return {
             "data": ref_iso,
             "horas": None,
+            "horas_responsavel": None,
+            "horas_participante": None,
             "situacao": "sem_lancamentos",
             "label": f"Sem apropriação em {ref.strftime('%d/%m')}",
+            "escopo": "global",
         }
     situacao = classify_daily_load(hours)
+    valor = format_horas_br(hours)
     labels = {
-        "normal": f"{hours:.2g} h em {ref.strftime('%d/%m')}",
-        "atencao": f"{hours:.2g} h hoje · atenção (8–10 h)",
-        "excesso": f"{hours:.2g} h hoje · acima de 10 h",
+        "normal": f"{valor} h em {ref.strftime('%d/%m')}",
+        "atencao": f"{valor} h hoje · atenção (8–10 h)",
+        "excesso": f"{valor} h hoje · acima de 10 h",
     }
     return {
         "data": ref_iso,
         "horas": hours,
+        "horas_responsavel": entry.horas_responsavel if entry else None,
+        "horas_participante": entry.horas_participante if entry else None,
         "situacao": situacao,
         "label": labels[situacao],
+        "escopo": "global",
     }
 
 

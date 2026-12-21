@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -565,7 +566,18 @@ def build_app_state_from_sgt(
     ]
 
     production_launches = build_production_launches(producao)
+    # Colaboradores sem nome embutido recebem o mesmo rótulo usado para o responsável,
+    # garantindo que todo lançamento tenha vínculo com exatamente um funcionário.
+    for launch in production_launches:
+        cid = int(launch.colaborador_id)
+        if cid not in colab_by_id:
+            colab_by_id[cid] = f"Colaborador {cid}"
     colab_id_to_employee_id = build_colab_id_to_employee_id(colab_by_id)
+    attendance_owner_colab = {
+        str(atd): str(bucket.last_colaborador_id)
+        for atd, bucket in cons_index.items()
+        if bucket.last_colaborador_id is not None
+    }
 
     synced_at = datetime.now(timezone.utc).isoformat()
     return AppState(
@@ -578,6 +590,8 @@ def build_app_state_from_sgt(
         products=catalog,
         production_launches=production_launches,
         colab_id_to_employee_id=colab_id_to_employee_id,
+        attendance_owner_colab=attendance_owner_colab,
+        colab_names={str(cid): nome for cid, nome in colab_by_id.items()},
         stats={
             "funcionarios": len([e for e in employee_cards if e.id != UNASSIGNED_EMPLOYEE_ID]),
             "atendimentos_em_execucao": len(eligible),
@@ -585,6 +599,12 @@ def build_app_state_from_sgt(
             "empresas_distintas": len({key for (_, key) in company_index}),
             "atendimentos_sem_empresa_resolvida": unresolved_company_count,
             "producao_lancamentos": len(producao),
+            # Nomes normalizados compartilhados por mais de um idcolaborador (homônimos fundidos).
+            "funcionarios_com_homonimos": sum(
+                1
+                for count in Counter(colab_id_to_employee_id.values()).values()
+                if count > 1
+            ),
             "atendimentos_brutos": len(atendimentos),
             "produtos": len(catalog),
         },
@@ -755,12 +775,48 @@ def enrich_attendances_with_clients(
     }
 
 
+@dataclass
+class SgtRawData:
+    """Dados coletados do SGT, antes da montagem do estado (persistidos no PostgreSQL)."""
+
+    atendimentos: list[dict[str, Any]]
+    producao: list[dict[str, Any]]
+    api_products: list[ProductInfo]
+    enrich_stats: dict[str, Any]
+
+
+def build_state_from_raw(raw: SgtRawData) -> AppState:
+    # Nomes vêm de idcolaborador2 embutido; lista vazia força o fallback em build.
+    state = build_app_state_from_sgt(
+        atendimentos=raw.atendimentos,
+        producao=raw.producao,
+        colaboradores=[],
+        api_products=raw.api_products,
+    )
+    state.stats.update(raw.enrich_stats)
+    return state
+
+
 def sync_from_sgt(
     client: SgtClient,
     *,
     on_progress: Callable[[str], None] | None = None,
 ) -> AppState:
-    """Coleta páginas da API e monta o AppState filtrado.
+    raw = collect_sgt_data(client, on_progress=on_progress)
+    if on_progress:
+        on_progress("Montando relacionamento consultor ↔ atendimento ↔ empresa")
+    state = build_state_from_raw(raw)
+    if on_progress:
+        on_progress("Sincronização concluída")
+    return state
+
+
+def collect_sgt_data(
+    client: SgtClient,
+    *,
+    on_progress: Callable[[str], None] | None = None,
+) -> SgtRawData:
+    """Coleta páginas da API (atendimentos, produção, produtos e clientes).
 
     Otimizações:
     - Cliente HTTP reutilizado (aberto pelo caller via context manager).
@@ -838,17 +894,12 @@ def sync_from_sgt(
         f"{enrich_stats['clientes_ja_embutidos']} já embutidos, "
         f"{enrich_stats['clientes_pendentes']} pendentes"
     )
-    _progress("Montando relacionamento consultor ↔ atendimento ↔ empresa")
-    # Nomes vêm de idcolaborador2 embutido; lista vazia força o fallback em build.
-    state = build_app_state_from_sgt(
+    return SgtRawData(
         atendimentos=atendimentos,
         producao=producao,
-        colaboradores=[],
         api_products=api_products,
+        enrich_stats=dict(enrich_stats),
     )
-    state.stats.update(enrich_stats)
-    _progress("Sincronização concluída")
-    return state
 
 
 __all__ = [
@@ -858,6 +909,9 @@ __all__ = [
     "AttendanceConsultants",
     "build_attendance_consultant_index",
     "build_app_state_from_sgt",
+    "build_state_from_raw",
+    "collect_sgt_data",
+    "SgtRawData",
     "enrich_attendances_with_clients",
     "is_eligible_attendance",
     "sync_from_sgt",

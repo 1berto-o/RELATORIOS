@@ -647,22 +647,22 @@ def test_sync_endpoint_with_mock(monkeypatch, client: TestClient):
     monkeypatch.setenv("SGT_INTEGRATION_TOKEN", "test-token-value")
     get_settings.cache_clear()
 
-    def fake_sync(sgt_client, on_progress=None):
+    from app.services.sgt_sync import SgtRawData
+
+    def fake_collect(sgt_client, on_progress=None):
         if on_progress:
             on_progress("mock")
-        return build_app_state_from_sgt(
+        return SgtRawData(
             atendimentos=[_atd(1)],
             producao=[
                 _prod(1, 1, "Ana Silva", "2026-01-01T10:00:00.000Z"),
                 _prod(1, 2, "Bruno Costa", "2026-01-02T10:00:00.000Z"),
             ],
-            colaboradores=[
-                {"id": 1, "nome": "Ana Silva"},
-                {"id": 2, "nome": "Bruno Costa"},
-            ],
+            api_products=[],
+            enrich_stats={},
         )
 
-    monkeypatch.setattr("app.api.simple_routes.sync_from_sgt", fake_sync)
+    monkeypatch.setattr("app.api.admin_routes.collect_sgt_data", fake_collect)
     clear_state()
     from app.services.sync_guard import sync_guard
 
@@ -713,6 +713,26 @@ def test_sync_guard_reclaims_stale_lock():
     assert guard.try_acquire(progress="reclaimed") is True
     assert guard.snapshot().progress == "reclaimed"
     guard.release()
+    assert guard.snapshot().running is False
+
+
+def test_sync_guard_stale_execution_cannot_release_current():
+    from app.services.sync_guard import SyncGuard
+    from datetime import datetime, timedelta, timezone
+
+    guard = SyncGuard(max_age_seconds=10.0)
+    first = guard.acquire(progress="first")
+    stale = datetime.now(timezone.utc) - timedelta(seconds=11)
+    guard._updated_at = stale  # noqa: SLF001
+    second = guard.acquire(progress="second")
+    assert first is not None and second is not None and second != first
+    # Thread abandonada termina depois: não pode liberar nem alterar a execução atual.
+    guard.heartbeat("velha", execution_id=first)
+    assert guard.release(error="velha", execution_id=first) is False
+    snap = guard.snapshot()
+    assert snap.running is True and snap.progress == "second"
+    assert guard.is_current(second) and not guard.is_current(first)
+    assert guard.release(execution_id=second) is True
     assert guard.snapshot().running is False
 
 

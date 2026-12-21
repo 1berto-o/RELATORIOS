@@ -1,22 +1,30 @@
-"""API simplificada: importação Excel + sincronização SGT em memória."""
+"""API pública de consulta (somente leitura, sem login).
+
+Operações de escrita ficam em `admin_routes` e exigem o segredo administrativo.
+"""
 
 from __future__ import annotations
 
 import logging
-import time
 from datetime import date
-from threading import Lock
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.core.config import Settings, get_settings
-from app.services.attendance_hours import (
-    build_attendance_hours_payload,
-    hours_consumed_by_attendance,
+from app.services.attendance_hours import build_attendance_hours_payload
+from app.services.consultant_cards import (
+    API_BUILD_ID,
+    build_consultant_cards,
+    eligible_attendance_ids,
 )
-from app.services.consultant_cards import API_BUILD_ID, build_consultant_cards
 from app.services.deadline import compute_deadline, today_sao_paulo
+from app.services.hours_ledger import (
+    HoursLedger,
+    attendance_hours_breakdown,
+    employee_hours_payload,
+)
 from app.services.irregularity import company_irregularity_sort_key
+from app.services.persistence_runtime import get_runtime
 from app.services.product_catalog import default_selected_ids
 from app.services.service_groups import (
     SERVICE_GROUPS,
@@ -31,14 +39,11 @@ from app.services.service_groups import (
     product_with_groups_dict,
     products_for_group,
 )
-from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
-from app.services.sgt_sync import sync_from_sgt
-from app.services.simple_excel import load_workbook_bytes
 from app.services.simple_store import (
     UNASSIGNED_EMPLOYEE_ID,
+    AppState,
     AttendanceDetail,
     CompanyCard,
-    clear_state,
     count_companies_for_employee,
     employee_matches_query,
     filter_companies_by_name_query,
@@ -46,16 +51,12 @@ from app.services.simple_store import (
     get_state,
     product_ids_in_catalog,
     products_by_id_map,
-    set_state,
 )
-from app.services.sync_guard import sync_guard, sync_status_payload
+from app.services.sync_guard import sync_status_payload
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-_XLSX_MAGIC = b"PK"  # ZIP container used by .xlsx
-_import_lock = Lock()
 
 
 def _serialize_attendance(
@@ -65,6 +66,7 @@ def _serialize_attendance(
     products_by_id: dict | None = None,
     consumed_by_atd: dict[str, tuple[float | None, str]] | None = None,
     source_kind: str | None = None,
+    ledger: HoursLedger | None = None,
 ) -> dict:
     prazo = compute_deadline(a.data_execucao, a.porte, today=today)
     grupos = [
@@ -83,6 +85,14 @@ def _serialize_attendance(
         hours_status=hours_status,
         source_kind=source_kind,
     )
+    if ledger is not None and source_kind == "sgt":
+        horas.update(
+            attendance_hours_breakdown(
+                ledger.attendance(a.atendimento_id),
+                colab_names=ledger.state.colab_names,
+                colab_to_employee=ledger.colab_to_employee,
+            )
+        )
     return {
         "atendimento_id": a.atendimento_id,
         "porte": a.porte or "Não informado",
@@ -115,6 +125,7 @@ def _serialize_company(
     products_by_id: dict | None = None,
     consumed_by_atd: dict[str, tuple[float | None, str]] | None = None,
     source_kind: str | None = None,
+    ledger: HoursLedger | None = None,
 ) -> dict:
     atendimentos = [
         _serialize_attendance(
@@ -123,6 +134,7 @@ def _serialize_company(
             products_by_id=products_by_id,
             consumed_by_atd=consumed_by_atd,
             source_kind=source_kind,
+            ledger=ledger,
         )
         for a in c.atendimentos
     ]
@@ -178,45 +190,23 @@ def _parse_group_filter(grupo: list[str] | None) -> set[str] | None:
     return set(cleaned)
 
 
-def _run_sgt_sync_job(settings: Settings) -> None:
-    """Executa a sincronização em background, sempre liberando o lock no finally."""
-    error_msg: str | None = None
-    try:
-        sync_guard.heartbeat("Conectando à API SGT…")
-        deadline = time.monotonic() + float(settings.sgt_sync_max_seconds)
-        with SgtClient(
-            settings.sgt_integration_token or "",
-            base_url=settings.sgt_api_base_url,
-            timeout=settings.sgt_http_timeout,
-            page_limit=settings.sgt_page_limit,
-            deadline_monotonic=deadline,
-        ) as client:
-            # Estado novo montado isoladamente; só publica no sucesso.
-            state = sync_from_sgt(client, on_progress=sync_guard.heartbeat)
-        set_state(state)
-        logger.info(
-            "SGT sync finished ok funcionarios=%s atendimentos=%s produtos=%s",
-            state.stats.get("funcionarios"),
-            state.stats.get("atendimentos_em_execucao"),
-            state.stats.get("produtos"),
-        )
-    except SgtAuthError as exc:
-        error_msg = str(exc)
-        logger.warning("SGT sync auth error")
-    except SgtApiError as exc:
-        error_msg = str(exc)
-        logger.warning("SGT sync API error: %s", error_msg)
-    except Exception as exc:  # noqa: BLE001 — captura para liberar lock
-        error_msg = f"Falha inesperada na sincronização SGT: {exc.__class__.__name__}"
-        logger.exception("SGT sync unexpected error")
-    finally:
-        sync_guard.release(error=error_msg)
+def _persistence_payload() -> dict:
+    runtime = get_runtime()
+    if runtime is None:
+        return {"modo": "memoria", "persistente": False}
+    return runtime.status_payload()
 
 
 @router.get("/health")
 def health() -> dict:
-    """Health check público, sem dados da planilha."""
-    return {"status": "ok", "api_build": API_BUILD_ID}
+    """Health check público. Não consulta o banco (permite a suspensão do Neon)."""
+    persist = _persistence_payload()
+    return {
+        "status": "ok",
+        "api_build": API_BUILD_ID,
+        "persistencia": persist.get("modo"),
+        "banco_ok": None if persist.get("modo") != "postgres" else persist.get("ultimo_erro") is None,
+    }
 
 
 @router.get("/meta")
@@ -231,7 +221,11 @@ def meta() -> dict:
             "funcionarios_catalogo": True,
             "funcionarios_cards": True,
             "carga_diaria": True,
+            "carga_diaria_global": True,
             "horas_por_atendimento": True,
+            "horas_responsavel_participante": True,
+            "persistencia_postgres": True,
+            "api_administrativa_protegida": True,
         },
     }
 
@@ -259,16 +253,18 @@ def status(settings: Settings = Depends(get_settings)) -> dict:
         "atendimentos_nao_classificados": nao_classificados,
         "hierarquia": "grupo > projeto > consultor > empresa > atendimento",
         "sgt_configured": settings.has_sgt_token,
+        "admin_configured": settings.admin_token_value is not None,
+        "persistencia": _persistence_payload(),
+        "sync_run_id": state.sync_run_id,
         "shared_memory": True,
         "single_instance_required": True,
         "note": (
-            "Os dados ficam em memória e são compartilhados por todos os visitantes. "
+            "Consulta pública sem login. Sincronização, importação e limpeza são operações "
+            "administrativas protegidas. Com PostgreSQL configurado, os dados persistem entre "
+            "reinícios; a memória é apenas cache do snapshot ativo. "
             "Filtros de grupos e produtos são por navegador e não alteram o estado global. "
             "Grupos usam união; combinação com produtos usa interseção. "
-            "Navegação gerencial recomendada: Grupo → Projeto → Consultor → Empresa → Atendimento. "
-            "A sincronização SGT é operação única do sistema. "
-            "Manter uma única instância do backend. "
-            "Reinício da API exige nova importação Excel ou sincronização SGT."
+            "Manter uma única instância do backend."
         ),
     }
     payload.update(sync_status_payload())
@@ -378,108 +374,6 @@ def list_grupos() -> dict:
         "items": items,
         **sync_status_payload(),
     }
-
-
-@router.post("/import")
-async def import_excel(
-    file: UploadFile = File(...),
-    settings: Settings = Depends(get_settings),
-) -> dict:
-    if sync_guard.snapshot().running:
-        raise HTTPException(
-            status_code=409,
-            detail="Há uma sincronização SGT em andamento. Aguarde a conclusão antes de importar.",
-        )
-
-    name = (file.filename or "").strip() or "planilha.xlsx"
-    lower = name.lower()
-    if not lower.endswith(".xlsx"):
-        raise HTTPException(status_code=400, detail="Envie um arquivo Excel no formato .xlsx.")
-
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="Arquivo vazio.")
-    if len(raw) > settings.max_upload_bytes:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Arquivo excede o limite de {settings.max_upload_mb} MB.",
-        )
-    if not raw.startswith(_XLSX_MAGIC):
-        raise HTTPException(status_code=400, detail="Arquivo inválido. Esperado um .xlsx válido.")
-
-    if not _import_lock.acquire(blocking=False):
-        raise HTTPException(
-            status_code=409,
-            detail="Já existe uma importação em andamento. Aguarde a conclusão.",
-        )
-    try:
-        try:
-            state = load_workbook_bytes(raw, name)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception:
-            raise HTTPException(
-                status_code=400,
-                detail="Não foi possível ler a planilha. Verifique o arquivo e tente novamente.",
-            ) from None
-        set_state(state)
-    finally:
-        _import_lock.release()
-
-    visible_products = [p for p in state.products if p.atendimentos_count > 0]
-    return {
-        "ok": True,
-        "message": "Importação concluída. Os dados anteriores foram substituídos.",
-        "source_filename": state.source_filename,
-        "source_kind": state.source_kind,
-        "stats": state.stats,
-        "default_selected_ids": default_selected_ids(visible_products),
-    }
-
-
-@router.post("/sync/sgt")
-def sync_sgt(settings: Settings = Depends(get_settings)) -> dict:
-    """Inicia sincronização SGT em background (evita timeout de proxy/HTTP)."""
-    if not settings.has_sgt_token:
-        raise HTTPException(
-            status_code=503,
-            detail="Integração SGT não configurada (SGT_INTEGRATION_TOKEN ausente).",
-        )
-
-    if _import_lock.locked():
-        raise HTTPException(
-            status_code=409,
-            detail="Há uma importação Excel em andamento. Aguarde a conclusão antes de sincronizar.",
-        )
-
-    # Atualiza prazo de reclaim conforme configuração atual.
-    sync_guard._max_age_seconds = float(settings.sgt_sync_max_seconds)  # noqa: SLF001
-
-    if not sync_guard.try_acquire(progress="Fila de sincronização SGT iniciada…"):
-        snap = sync_guard.snapshot()
-        detail = "Já existe uma sincronização SGT em andamento. Aguarde a conclusão."
-        if snap.progress:
-            detail = f"{detail} Progresso: {snap.progress}"
-        if snap.elapsed_seconds is not None:
-            detail = f"{detail} (há {int(snap.elapsed_seconds)}s)."
-        raise HTTPException(status_code=409, detail=detail)
-
-    sync_guard.run_in_background(lambda: _run_sgt_sync_job(settings))
-    return {
-        "ok": True,
-        "accepted": True,
-        "message": (
-            "Sincronização SGT iniciada em segundo plano. "
-            "Acompanhe o progresso; os dados serão atualizados ao concluir."
-        ),
-        **sync_status_payload(),
-    }
-
-
-@router.delete("/data")
-def clear_data() -> dict:
-    clear_state()
-    return {"ok": True, "message": "Dados em memória removidos."}
 
 
 @router.get("/funcionarios/catalogo")
@@ -628,16 +522,20 @@ def list_empresas(
     atd_ids = {
         a.atendimento_id for c in companies for a in c.atendimentos
     }
-    consumed_by_atd = hours_consumed_by_attendance(
-        state.production_launches,
-        atendimento_ids=atd_ids,
-    )
+    # Mesma fonte de horas dos cards: consumo do atendimento = responsável + participantes.
+    detail_ledger = HoursLedger(state, atendimento_ids=atd_ids)
+    consumed_by_atd = {
+        atd: hours.total.value_status() for atd, hours in detail_ledger.by_attendance.items()
+    }
     return {
         "funcionario": {
             "id": employee.id,
             "nome": employee.nome,
             "sem_consultor": employee.id == UNASSIGNED_EMPLOYEE_ID,
             "empresas_count": scoped_count,
+            "horas_resumo": _employee_scope_hours(
+                state, employee.id, selected_groups=selected_groups, selected_products=selected
+            ),
         },
         "referencia": today.isoformat(),
         "timezone": "America/Sao_Paulo",
@@ -650,7 +548,28 @@ def list_empresas(
                 products_by_id=products,
                 consumed_by_atd=consumed_by_atd,
                 source_kind=state.source_kind,
+                ledger=detail_ledger,
             )
             for c in companies
         ],
     }
+
+
+def _employee_scope_hours(
+    state: AppState,
+    employee_id: str,
+    *,
+    selected_groups: set[str] | None,
+    selected_products: set[str] | None,
+) -> dict:
+    """Horas do funcionário no escopo grupo/projeto — idênticas às do card."""
+    scope = eligible_attendance_ids(
+        state,
+        selected_group_ids=selected_groups,
+        selected_product_ids=selected_products,
+    )
+    ledger = HoursLedger(state, atendimento_ids=scope)
+    return employee_hours_payload(
+        ledger.employee(employee_id),
+        available=state.source_kind == "sgt" and employee_id != UNASSIGNED_EMPLOYEE_ID,
+    )

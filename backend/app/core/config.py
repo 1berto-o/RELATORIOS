@@ -27,6 +27,21 @@ class Settings(BaseSettings):
     # Tempo máximo de uma sincronização (libera lock abandonado após este prazo).
     sgt_sync_max_seconds: float = 720.0
 
+    # Segredo das operações administrativas. Sem valor padrão: ausente = operações bloqueadas.
+    admin_api_token: str | None = None
+    admin_max_failed_attempts: int = 10
+    admin_failed_window_seconds: float = 300.0
+
+    # PostgreSQL (Neon em produção). Ausente = modo memória (somente desenvolvimento/testes).
+    database_url: str | None = None
+    db_connect_timeout: float = 10.0
+    db_statement_timeout_ms: int = 120_000
+    db_pool_max_size: int = 4
+    # Snapshots bem-sucedidos mantidos para reversão (inclui o ativo).
+    db_snapshot_retention: int = 3
+    # Janela de lançamentos fora do escopo elegível carregada para a carga diária.
+    db_daily_window_days: int = 3
+
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() in {"production", "prod"}
@@ -34,6 +49,16 @@ class Settings(BaseSettings):
     @property
     def has_sgt_token(self) -> bool:
         return bool(self.sgt_integration_token and str(self.sgt_integration_token).strip())
+
+    @property
+    def admin_token_value(self) -> str | None:
+        """Segredo administrativo utilizável (mínimo de 32 caracteres) ou None."""
+        token = (self.admin_api_token or "").strip()
+        return token if len(token) >= 32 else None
+
+    @property
+    def has_database(self) -> bool:
+        return bool(self.database_url and str(self.database_url).strip())
 
     @property
     def cors_origin_list(self) -> list[str]:
