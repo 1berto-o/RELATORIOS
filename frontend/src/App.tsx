@@ -1346,6 +1346,7 @@ export default function App() {
               onFilterGroup={filterGroupFromIndicators}
               onFilterProject={selectProjectChip}
               onOpenEmployee={openFromIndicators}
+              onSyncedAt={setSyncedAt}
             />
           </Suspense>
         ) : null}

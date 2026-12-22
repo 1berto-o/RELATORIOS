@@ -72,7 +72,9 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 
   let res: Response;
   try {
+    // Dados mudam a cada sincronização do SGT; nunca reaproveitar respostas do cache HTTP.
     res = await fetch(`${API_BASE}${path}`, {
+      cache: "no-store",
       ...init,
       headers,
     });
@@ -310,7 +312,7 @@ export type StatusResp = {
   sync_max_age_seconds?: number;
 };
 
-export const fetchStatus = () => api<StatusResp>("/status");
+export const fetchStatus = (init?: RequestInit) => api<StatusResp>("/status", init);
 
 export const fetchProdutos = (groupIds?: string[] | null) =>
   api<ProdutosResp>(withFilterQuery("/produtos", { groupIds }));
