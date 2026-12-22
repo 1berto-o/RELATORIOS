@@ -506,6 +506,151 @@ def test_restauracao_corrompida_nao_altera_ativo(runtime_factory, fresh_db):
         decode_backup(b"\x1f\x8b" + b"lixo")
 
 
+def _admin_tool():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "tools" / "gestor_admin.py"
+    spec = importlib.util.spec_from_file_location("gestor_admin", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_backup_contem_integridade_e_rejeita_adulteracao(runtime_factory, fresh_db):
+    rt = runtime_factory()
+    rt.startup(background=False)
+    good = _publish(rt)
+    with psycopg.connect(fresh_db) as conn:
+        payload = rt.store.export_run(conn)
+    integrity = payload["integrity"]
+    assert integrity["row_counts"] == {t: len(rows) for t, rows in payload["tables"].items()}
+    assert set(integrity["row_counts"]) == set(snapshot_module._COLUMNS)
+    assert len(integrity["sha256"]) == 64
+
+    horas_idx = snapshot_module._COLUMNS["producao_apropriada"].index("horas")
+    tampered = decode_backup(encode_backup(payload))
+    tampered["tables"]["producao_apropriada"][0][horas_idx] = 999.0
+    missing = decode_backup(encode_backup(payload))
+    del missing["tables"]["responsaveis_estimados"]
+    truncated = decode_backup(encode_backup(payload))
+    truncated["tables"]["producao_apropriada"].pop()
+    with psycopg.connect(fresh_db) as conn:
+        with pytest.raises(SnapshotValidationError, match="sha256"):
+            rt.store.restore_backup(conn, tampered)
+        with pytest.raises(SnapshotValidationError, match="incompleto"):
+            rt.store.restore_backup(conn, missing)
+        with pytest.raises(SnapshotValidationError, match="contagem"):
+            rt.store.restore_backup(conn, truncated)
+    assert _count(fresh_db, "SELECT id FROM sync_runs WHERE is_active") == good
+
+    # Verificação offline da ferramenta local usa o mesmo critério do servidor.
+    admin_tool = _admin_tool()
+    summary = admin_tool.verify_backup_bytes(encode_backup(payload))
+    assert summary["integridade"] == "verificada"
+    assert summary["linhas"] == integrity["row_counts"]
+    for bad in (tampered, missing, truncated):
+        with pytest.raises(admin_tool.AdminError):
+            admin_tool.verify_backup_bytes(encode_backup(bad))
+    with pytest.raises(admin_tool.AdminError):
+        admin_tool.verify_backup_bytes(encode_backup(payload)[:-20])
+
+    # Backup sem bloco de integridade (formato anterior) continua restaurável.
+    legacy = decode_backup(encode_backup(payload))
+    del legacy["integrity"]
+    with psycopg.connect(fresh_db) as conn:
+        restored = rt.store.restore_backup(conn, legacy)
+    assert _count(fresh_db, "SELECT id FROM sync_runs WHERE is_active") == restored
+
+
+def test_retencao_nao_remove_execucoes_com_falha_recentes(runtime_factory, fresh_db):
+    rt = runtime_factory(db_snapshot_retention=1)
+    rt.startup(background=False)
+    _publish(rt, _raw(variant=0))
+    failed = rt.begin_run(source_kind="sgt", source_label="falhou")
+    rt.fail_run(failed, "falha sintética")
+    active = _publish(rt, _raw(variant=1))
+    assert _count(fresh_db, "SELECT count(*) FROM sync_runs WHERE status='succeeded'") == 1
+    assert _count(fresh_db, "SELECT id FROM sync_runs WHERE is_active") == active
+    assert _count(fresh_db, "SELECT count(*) FROM sync_runs WHERE id=%s AND status='failed'", failed) == 1
+
+
+def test_esquema_mais_novo_bloqueia_gravacoes_e_preserva_dados(runtime_factory, fresh_db):
+    seed = runtime_factory()
+    seed.startup(background=False)
+    good = _publish(seed)
+    before = _cards_view(get_state())
+    seed.shutdown()
+    set_runtime(None)
+    clear_state()
+    # Versão mais nova da aplicação aplicou a migração 9999; o código atual não a conhece.
+    with psycopg.connect(fresh_db) as conn:
+        conn.execute("INSERT INTO schema_migrations (version, name) VALUES ('9999', '9999_futura.sql')")
+        conn.commit()
+    counts_sql = "SELECT (SELECT count(*) FROM sync_runs) * 100000 + (SELECT count(*) FROM producao_apropriada)"
+    snapshot_before = _count(fresh_db, counts_sql)
+
+    rt = runtime_factory()
+    set_runtime(rt)
+    rt.startup(background=False)
+    assert rt.read_only and rt.loaded
+    assert _cards_view(get_state()) == before  # consulta continua com os dados persistidos
+    with TestClient(app) as c:
+        assert c.get("/api/status").json()["persistencia"]["somente_leitura"] is True
+        writes = [
+            ("delete", "/api/admin/data", {}),
+            ("post", f"/api/admin/runs/{good}/activate", {}),
+            ("post", "/api/admin/restore", {"files": {"file": ("b.json.gz", b"\x1f\x8b", "application/gzip")}}),
+            ("post", "/api/admin/import", {"files": {"file": ("a.xlsx", b"PK", "application/octet-stream")}}),
+        ]
+        for method, path, extra in writes:
+            assert getattr(c, method)(path, **extra).status_code == 401, path  # autenticação intacta
+            resp = getattr(c, method)(path, headers=ADMIN_HEADERS, **extra)
+            assert resp.status_code == 503, (path, resp.text)
+        # Leituras administrativas (backup, runs) continuam disponíveis.
+        assert c.get("/api/admin/backup", headers=ADMIN_HEADERS).status_code == 200
+        assert c.get("/api/funcionarios/cards").json()["loaded"] is True
+    with pytest.raises(Exception):
+        rt.begin_run(source_kind="sgt", source_label="não deve gravar")
+    assert _count(fresh_db, counts_sql) == snapshot_before
+    assert _count(fresh_db, "SELECT id FROM sync_runs WHERE is_active") == good
+
+
+def test_contingencia_somente_leitura_com_banco_real(runtime_factory, fresh_db):
+    seed = runtime_factory()
+    seed.startup(background=False)
+    good = _publish(seed)
+    seed.shutdown()
+    set_runtime(None)
+    clear_state()
+    rt = runtime_factory(persistence_read_only=True)
+    rt.startup(background=False)
+    assert rt.loaded and get_state().sync_run_id == good
+    with pytest.raises(Exception, match="PERSISTENCE_READ_ONLY"):
+        rt.begin_run(source_kind="sgt", source_label="bloqueada")
+    assert _count(fresh_db, "SELECT count(*) FROM sync_runs") == 1
+
+
+def test_contingencia_somente_leitura_nao_cria_esquema(runtime_factory, fresh_db):
+    rt = runtime_factory(persistence_read_only=True)
+    rt.startup(background=False)
+    assert rt.loaded is False and rt.last_error
+    assert _count(fresh_db, "SELECT count(*) FROM pg_tables WHERE schemaname='public'") == 0
+
+
+def test_health_com_banco_funcional(runtime_factory, fresh_db):
+    rt = runtime_factory(db_health_cache_seconds=0.0)
+    set_runtime(rt)
+    rt.startup(background=False)
+    result = rt.check_database()
+    assert result["estado"] == "ok" and result["acessivel"] is True
+    assert result["latencia_ms"] is not None and result["latencia_ms"] >= 0
+    with TestClient(app) as c:
+        body = c.get("/api/health").json()
+    assert body["banco_configurado"] is True and body["banco_ok"] is True
+    assert body["snapshot_carregado"] is True
+
+
 def test_importacao_excel_persistida(runtime_factory, fresh_db):
     rt = runtime_factory()
     set_runtime(rt)

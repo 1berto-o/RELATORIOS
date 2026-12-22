@@ -640,6 +640,7 @@ class SnapshotStore:
             payload["tables"][table] = [
                 [v.isoformat() if isinstance(v, date) else v for v in r] for r in rows
             ]
+        payload["integrity"] = tables_integrity(payload["tables"])
         return payload
 
     def restore_backup(self, conn: psycopg.Connection, payload: dict[str, Any]) -> int:
@@ -677,7 +678,9 @@ class SnapshotStore:
                     )
                     counts = {"excel_bytes": len(content)}
                 else:
-                    rows = _rows_from_backup(payload.get("tables") or {})
+                    tables = payload.get("tables") or {}
+                    verify_tables_integrity(tables, payload.get("integrity"))
+                    rows = _rows_from_backup(tables)
                     validate_sgt_rows(rows)
                     counts = self._write_rows(conn, run_id, rows)
                     if counts != rows.counts():
@@ -694,6 +697,30 @@ class SnapshotStore:
             raise
         self._apply_retention(conn)
         return run_id
+
+
+def tables_integrity(tables: dict[str, list[list[Any]]]) -> dict[str, Any]:
+    """Contagem por tabela e SHA-256 do conteúdo canônico (JSON ordenado)."""
+    canonical = json.dumps(tables, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return {
+        "row_counts": {table: len(tables.get(table) or []) for table in _COLUMNS},
+        "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+    }
+
+
+def verify_tables_integrity(tables: dict[str, list[list[Any]]], integrity: Any) -> None:
+    missing = [t for t in _COLUMNS if not isinstance(tables.get(t), list)]
+    if missing:
+        raise SnapshotValidationError(f"Backup incompleto: tabela(s) ausente(s): {', '.join(missing)}.")
+    if integrity is None:
+        return  # backups anteriores à verificação de integridade
+    if not isinstance(integrity, dict):
+        raise SnapshotValidationError("Bloco de integridade do backup inválido.")
+    expected = tables_integrity(tables)
+    if integrity.get("row_counts") != expected["row_counts"]:
+        raise SnapshotValidationError("Backup corrompido: contagem de linhas divergente.")
+    if integrity.get("sha256") != expected["sha256"]:
+        raise SnapshotValidationError("Backup corrompido: sha256 divergente.")
 
 
 def _rows_from_backup(tables: dict[str, list[list[Any]]]) -> SnapshotRows:
@@ -760,7 +787,7 @@ def encode_backup(payload: dict[str, Any]) -> bytes:
     return gzip.compress(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-MAX_BACKUP_DECOMPRESSED_BYTES = 512 * 1024 * 1024
+MAX_BACKUP_DECOMPRESSED_BYTES = 128 * 1024 * 1024
 
 
 def _gunzip_limited(data: bytes, limit: int) -> bytes:

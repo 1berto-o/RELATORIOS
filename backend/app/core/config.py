@@ -31,8 +31,15 @@ class Settings(BaseSettings):
     admin_api_token: str | None = None
     admin_max_failed_attempts: int = 10
     admin_failed_window_seconds: float = 300.0
+    # Origem do cliente para o limite de tentativas. No Render todo tráfego passa pela
+    # Cloudflare, que define CF-Connecting-IP e rejeita valores enviados pelo cliente.
+    admin_client_ip_header: str = "cf-connecting-ip"
+    # Sem o cabeçalho acima: quantos proxies confiáveis acrescentam entradas ao final do
+    # X-Forwarded-For (0 = ignorar o cabeçalho e usar o endereço da conexão).
+    admin_trusted_proxy_hops: int = 1
 
-    # PostgreSQL (Neon em produção). Ausente = modo memória (somente desenvolvimento/testes).
+    # PostgreSQL (Neon em produção, conexão direta — sem "-pooler").
+    # Ausente = modo memória (somente desenvolvimento/testes).
     database_url: str | None = None
     db_connect_timeout: float = 10.0
     db_statement_timeout_ms: int = 120_000
@@ -41,6 +48,13 @@ class Settings(BaseSettings):
     db_snapshot_retention: int = 3
     # Janela de lançamentos fora do escopo elegível carregada para a carga diária.
     db_daily_window_days: int = 3
+    # Contingência: carrega o snapshot ativo, mas bloqueia toda gravação no banco.
+    persistence_read_only: bool = False
+    # Verificação real do banco em /api/health (timeout rígido e cache do resultado).
+    db_health_timeout: float = 5.0
+    db_health_cache_seconds: float = 30.0
+    # Limite de descompactação de backups (RAM do Render Free: 512 MB).
+    backup_max_decompressed_mb: int = 128
 
     @property
     def is_production(self) -> bool:

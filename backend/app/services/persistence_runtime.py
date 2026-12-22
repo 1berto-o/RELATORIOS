@@ -4,23 +4,30 @@ Com DATABASE_URL: o PostgreSQL é a fonte dos dados; a memória do processo é a
 cache do snapshot ativo, recarregado após reinício. Sem DATABASE_URL: modo memória
 (desenvolvimento/testes), com o comportamento anterior.
 
-O banco só é consultado na carga inicial, em sincronizações/importações e em operações
-administrativas. Health check e consultas públicas usam o cache, permitindo que o
-Neon suspenda a computação quando não há uso.
+O banco só é consultado na carga inicial, em sincronizações/importações, em operações
+administrativas e na verificação de /api/health (resultado em cache). Consultas públicas
+usam o cache, permitindo que o Neon suspenda a computação quando não há uso.
+
+Gravações ficam bloqueadas (somente leitura) quando PERSISTENCE_READ_ONLY=true ou quando o
+banco tem migrações mais novas que este código (reversão de versão): os dados persistidos
+nunca são alterados por uma versão que não conhece o esquema atual.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from datetime import datetime, timezone
 from threading import Lock, Thread
 from typing import Any, Callable, TypeVar
 
 import psycopg
 
 from app.core.config import Settings
-from app.db.migrate import current_version, migrate
-from app.db.postgres import Database, DatabaseUnavailable
+from app.db.migrate import SchemaNewerThanCode, current_version, migrate
+from app.db.postgres import Database, DatabaseProbeError, DatabaseUnavailable
 from app.services.consultant_cards import API_BUILD_ID
 from app.services.sgt_sync import SgtRawData
 from app.services.simple_store import AppState, register_loader, set_state
@@ -32,6 +39,20 @@ T = TypeVar("T")
 
 _RETRY_BACKOFF_SECONDS = 30.0
 _LOAD_WAIT_SECONDS = 60.0
+
+
+class PersistenceReadOnly(Exception):
+    """Gravação recusada: persistência em modo somente leitura."""
+
+
+def _banco(configurado: bool, estado: str, latencia_ms: float | None = None) -> dict[str, Any]:
+    return {
+        "configurado": configurado,
+        "acessivel": None if not configurado else estado == "ok",
+        "estado": estado,
+        "latencia_ms": None if latencia_ms is None else round(latencia_ms, 1),
+        "verificado_em": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
 
 
 class PersistenceRuntime:
@@ -57,10 +78,23 @@ class PersistenceRuntime:
         self.schema_version: str | None = None
         self.active_run_id: int | None = None
         self.loaded_at: float | None = None
+        self.write_block: str | None = (
+            "Contingência ativa (PERSISTENCE_READ_ONLY): gravações desabilitadas."
+            if settings.persistence_read_only
+            else None
+        )
+        self._probe_lock = Lock()
+        self._probe_cache: tuple[float, dict[str, Any]] | None = None
+        self._probe_future: Future | None = None
+        self._probe_executor: ThreadPoolExecutor | None = None
 
     @property
     def enabled(self) -> bool:
         return self.db is not None
+
+    @property
+    def read_only(self) -> bool:
+        return self.write_block is not None
 
     # ---------------------------------------------------------------- ciclo
     def startup(self, *, background: bool = True) -> None:
@@ -76,6 +110,9 @@ class PersistenceRuntime:
 
     def shutdown(self) -> None:
         register_loader(None)
+        if self._probe_executor is not None:
+            self._probe_executor.shutdown(wait=False, cancel_futures=True)
+            self._probe_executor = None
         if self.db is not None:
             self.db.close()
 
@@ -89,7 +126,22 @@ class PersistenceRuntime:
 
     def prepare_schema(self) -> None:
         with self._conn() as conn:
-            applied = migrate(conn)
+            if self.settings.persistence_read_only:
+                # Contingência: nenhuma migração nem atualização de execuções.
+                self.schema_version = current_version(conn)
+                if self.schema_version is None:
+                    raise DatabaseUnavailable("Esquema do banco ausente (modo somente leitura).")
+                return
+            try:
+                applied = migrate(conn)
+            except SchemaNewerThanCode as exc:
+                self.write_block = (
+                    "Esquema do banco é mais novo que esta versão da aplicação; "
+                    "gravações bloqueadas para preservar os dados."
+                )
+                self.schema_version = current_version(conn)
+                logger.warning("Migrações desconhecidas no banco (%s): modo somente leitura.", exc)
+                return
             if applied:
                 logger.info("Migrações aplicadas: %s", ", ".join(applied))
             self.schema_version = current_version(conn)
@@ -98,6 +150,15 @@ class PersistenceRuntime:
             )
             if interrupted:
                 logger.warning("Execuções interrompidas marcadas como falha: %s", interrupted)
+
+    def ensure_writable(self) -> None:
+        """Recusa gravações em modo somente leitura (verifica o esquema antes da 1ª gravação)."""
+        if self.db is None:
+            raise DatabaseUnavailable("Persistência PostgreSQL não configurada.")
+        if self.schema_version is None and self.write_block is None:
+            self.prepare_schema()
+        if self.write_block is not None:
+            raise PersistenceReadOnly(self.write_block)
 
     def _conn(self):
         if self.db is None:
@@ -146,6 +207,7 @@ class PersistenceRuntime:
 
     # ------------------------------------------------------------- gravação
     def begin_run(self, *, source_kind: str, source_label: str | None) -> int:
+        self.ensure_writable()
         with self._conn() as conn:
             self.store.mark_interrupted(conn, older_than_seconds=self.settings.sgt_sync_max_seconds)
             return self.store.begin_run(conn, source_kind=source_kind, source_label=source_label)
@@ -158,6 +220,7 @@ class PersistenceRuntime:
             logger.warning("Não foi possível registrar a falha da execução %s", run_id)
 
     def publish_sgt(self, run_id: int, raw: SgtRawData, state: AppState) -> dict[str, int]:
+        self.ensure_writable()
         with self._conn() as conn:
             counts = self.store.save_sgt_snapshot(conn, run_id, raw, state)
         state.sync_run_id = run_id
@@ -166,6 +229,7 @@ class PersistenceRuntime:
         return counts
 
     def publish_excel(self, run_id: int, *, filename: str, content: bytes, state: AppState) -> dict[str, int]:
+        self.ensure_writable()
         with self._conn() as conn:
             counts = self.store.save_excel_snapshot(
                 conn, run_id, filename=filename, content=content, state=state
@@ -176,9 +240,42 @@ class PersistenceRuntime:
         return counts
 
     # ------------------------------------------------------- administração
-    def run_admin(self, fn: Callable[[psycopg.Connection], T]) -> T:
+    def run_admin(self, fn: Callable[[psycopg.Connection], T], *, write: bool = False) -> T:
+        if write:
+            self.ensure_writable()
         with self._conn() as conn:
             return fn(conn)
+
+    # ----------------------------------------------------------- verificação
+    def check_database(self) -> dict[str, Any]:
+        """SELECT 1 real com timeout rígido; resultado em cache por alguns segundos."""
+        if self.db is None:
+            return _banco(False, "nao_configurado")
+        timeout = max(0.1, float(self.settings.db_health_timeout))
+        ttl = max(0.0, float(self.settings.db_health_cache_seconds))
+        with self._probe_lock:
+            now = time.monotonic()
+            if self._probe_cache and now - self._probe_cache[0] < ttl:
+                return self._probe_cache[1]
+            if self._probe_future is not None and not self._probe_future.done():
+                # Verificação anterior ainda presa: não empilha novas conexões.
+                result = _banco(True, "timeout")
+            else:
+                if self._probe_executor is None:
+                    self._probe_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="db-health")
+                self._probe_future = self._probe_executor.submit(self.db.probe, timeout)
+                try:
+                    result = _banco(True, "ok", self._probe_future.result(timeout=timeout))
+                except FutureTimeout:
+                    result = _banco(True, "timeout")
+                except DatabaseProbeError as exc:
+                    result = _banco(True, exc.estado)
+                except Exception:  # noqa: BLE001 — health check nunca derruba a API
+                    result = _banco(True, "falha_consulta")
+            if result["estado"] != "ok":
+                logger.warning("Verificação do banco: %s", result["estado"])
+            self._probe_cache = (time.monotonic(), result)
+            return result
 
     def reload_active(self) -> AppState:
         with self._conn() as conn:
@@ -206,6 +303,8 @@ class PersistenceRuntime:
             "carregado": self.loaded,
             "snapshot_ativo": self.active_run_id,
             "schema_version": self.schema_version,
+            "somente_leitura": self.read_only,
+            "motivo_somente_leitura": self.write_block,
             "ultimo_erro": (
                 "Banco de dados indisponível no momento; consulta usa o último snapshot carregado."
                 if self.last_error

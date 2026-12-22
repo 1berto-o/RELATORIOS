@@ -1,8 +1,10 @@
 """Migrações SQL versionadas (app/db/migrations/NNNN_nome.sql).
 
 Cada arquivo é aplicado uma única vez, em ordem, dentro de uma transação, sob
-advisory lock de transação (seguro com várias instâncias e com o pooler do Neon).
-Migrações são somente aditivas; nenhuma remove dados existentes.
+advisory lock de transação (seguro com várias instâncias).
+Migrações são somente aditivas; nenhuma remove dados existentes. Não há migração
+reversa: se o banco tiver versões desconhecidas por este código (reversão para uma
+versão anterior da aplicação), nada é aplicado e a aplicação deve operar sem gravar.
 """
 
 from __future__ import annotations
@@ -36,6 +38,19 @@ def applied_versions(conn: psycopg.Connection) -> list[str]:
     return [row[0] for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
 
 
+class SchemaNewerThanCode(Exception):
+    """O banco contém migrações que esta versão do código não conhece."""
+
+    def __init__(self, unknown: list[str]) -> None:
+        super().__init__(", ".join(unknown))
+        self.unknown = unknown
+
+
+def unknown_versions(conn: psycopg.Connection) -> list[str]:
+    known = {v for v, _ in available_migrations()}
+    return sorted(v for v in applied_versions(conn) if v not in known)
+
+
 def migrate(conn: psycopg.Connection) -> list[str]:
     """Aplica migrações pendentes; devolve as versões aplicadas nesta chamada."""
     applied_now: list[str] = []
@@ -50,6 +65,9 @@ def migrate(conn: psycopg.Connection) -> list[str]:
             )
             """
         )
+        unknown = unknown_versions(conn)
+        if unknown:
+            raise SchemaNewerThanCode(unknown)
         done = set(applied_versions(conn))
         for version, path in available_migrations():
             if version in done:

@@ -109,6 +109,96 @@ def test_cabecalho_forjado_nao_escapa_do_limite(public_client: TestClient):
     assert public_client.get("/api/admin/runs", headers=hdr).status_code == 429
 
 
+# Cadeia observada no Render: "<valor do cliente>, <cliente>, <cloudflare>, <render>",
+# com CF-Connecting-IP definido pela Cloudflare (valor enviado pelo cliente é rejeitado).
+RENDER_CHAIN = "172.70.1.1, 10.200.0.1"
+
+
+def _via_render(client_ip: str, *, forged: str = "") -> dict[str, str]:
+    prefix = f"{forged}, " if forged else ""
+    return {"CF-Connecting-IP": client_ip, "X-Forwarded-For": f"{prefix}{client_ip}, {RENDER_CHAIN}"}
+
+
+def test_terceiros_nao_bloqueiam_o_administrador_atras_do_proxy(public_client: TestClient):
+    bad = {"X-Admin-Token": "z" * 40}
+    attacker = _via_render("198.51.100.66")
+    for _ in range(10):
+        assert public_client.get("/api/admin/runs", headers={**bad, **attacker}).status_code == 401
+    assert public_client.get("/api/admin/runs", headers={**bad, **attacker}).status_code == 429
+    # Mesmo proxy (mesma última entrada do X-Forwarded-For), cliente diferente: liberado.
+    admin = {**ADMIN_HEADERS, **_via_render("203.0.113.10")}
+    assert public_client.delete("/api/admin/data", headers=admin).status_code == 200
+
+
+def test_cabecalhos_forjados_nao_contornam_o_limite_atras_do_proxy(public_client: TestClient):
+    bad = {"X-Admin-Token": "z" * 40}
+    for i in range(10):
+        hdr = {**bad, **_via_render("198.51.100.66", forged=f"10.1.1.{i}")}
+        assert public_client.get("/api/admin/runs", headers=hdr).status_code == 401
+    hdr = {**bad, **_via_render("198.51.100.66", forged="10.9.9.9")}
+    assert public_client.get("/api/admin/runs", headers=hdr).status_code == 429
+
+
+def test_valor_invalido_no_cabecalho_de_borda_usa_o_proxy_confiavel(public_client: TestClient):
+    bad = {"X-Admin-Token": "z" * 40}
+    for i in range(10):
+        hdr = {**bad, "CF-Connecting-IP": f"lixo-{i}", "X-Forwarded-For": "198.51.100.7"}
+        assert public_client.get("/api/admin/runs", headers=hdr).status_code == 401
+    hdr = {**bad, "CF-Connecting-IP": "outro-lixo", "X-Forwarded-For": "198.51.100.7"}
+    assert public_client.get("/api/admin/runs", headers=hdr).status_code == 429
+
+
+def test_ipv6_agrupado_por_prefixo(public_client: TestClient):
+    bad = {"X-Admin-Token": "z" * 40}
+    for i in range(10):
+        hdr = {**bad, "CF-Connecting-IP": f"2001:db8:1:2::{i + 1:x}"}
+        assert public_client.get("/api/admin/runs", headers=hdr).status_code == 401
+    hdr = {**bad, "CF-Connecting-IP": "2001:db8:1:2:ffff::1"}
+    assert public_client.get("/api/admin/runs", headers=hdr).status_code == 429
+    other = {**ADMIN_HEADERS, "CF-Connecting-IP": "2001:db8:9:9::1"}
+    assert public_client.delete("/api/admin/data", headers=other).status_code == 200
+
+
+def test_autenticacao_valida_zera_contador_da_origem(public_client: TestClient):
+    bad = {"X-Admin-Token": "z" * 40, "CF-Connecting-IP": "203.0.113.20"}
+    good = {**ADMIN_HEADERS, "CF-Connecting-IP": "203.0.113.20"}
+    for _ in range(9):
+        assert public_client.get("/api/admin/runs", headers=bad).status_code == 401
+    assert public_client.delete("/api/admin/data", headers=good).status_code == 200
+    for _ in range(9):
+        assert public_client.get("/api/admin/runs", headers=bad).status_code == 401
+    assert public_client.delete("/api/admin/data", headers=good).status_code == 200
+
+
+def test_resposta_429_informa_espera(public_client: TestClient):
+    bad = {"X-Admin-Token": "z" * 40, "CF-Connecting-IP": "203.0.113.30"}
+    for _ in range(10):
+        public_client.get("/api/admin/runs", headers=bad)
+    resp = public_client.get("/api/admin/runs", headers=bad)
+    assert resp.status_code == 429 and resp.headers.get("retry-after") == "300"
+
+
+def test_sem_proxy_confiavel_ignora_x_forwarded_for(monkeypatch, public_client: TestClient):
+    monkeypatch.setenv("ADMIN_TRUSTED_PROXY_HOPS", "0")
+    get_settings.cache_clear()
+    bad = {"X-Admin-Token": "z" * 40}
+    for i in range(10):
+        hdr = {**bad, "X-Forwarded-For": f"198.51.100.{i}"}
+        assert public_client.get("/api/admin/runs", headers=hdr).status_code == 401
+    # Todas as tentativas contam para o endereço da conexão, qualquer que seja o cabeçalho.
+    assert public_client.get("/api/admin/runs", headers={**bad, "X-Forwarded-For": "1.2.3.4"}).status_code == 429
+
+
+def test_limitador_tem_memoria_limitada():
+    from app.core.admin_auth import FailedAttemptLimiter
+
+    limiter = FailedAttemptLimiter(max_keys=5)
+    for i in range(50):
+        limiter.register_failure(f"198.51.100.{i}", window=300)
+    assert limiter.tracked_keys() <= 5
+    assert limiter.blocked("198.51.100.49", limit=1, window=300)
+
+
 def test_autenticacao_antes_de_ler_upload(public_client: TestClient):
     big = b"PK" + b"0" * (2 * 1024 * 1024)
     resp = public_client.post(

@@ -197,15 +197,34 @@ def _persistence_payload() -> dict:
     return runtime.status_payload()
 
 
+@router.get("/health/live")
+def health_live() -> dict:
+    """Liveness para o health check do Render: não consulta o banco."""
+    return {"status": "ok", "api_build": API_BUILD_ID}
+
+
 @router.get("/health")
 def health() -> dict:
-    """Health check público. Não consulta o banco (permite a suspensão do Neon)."""
+    """Saúde da API e do banco (SELECT 1 real, timeout rígido, resultado em cache).
+
+    Sempre HTTP 200 enquanto o processo responde: banco indisponível aparece em
+    `banco_ok=false` / `banco.estado`, sem derrubar a API.
+    """
+    runtime = get_runtime()
     persist = _persistence_payload()
+    if runtime is None or not runtime.enabled:
+        banco = {"configurado": False, "acessivel": None, "estado": "nao_configurado", "latencia_ms": None}
+    else:
+        banco = runtime.check_database()
     return {
         "status": "ok",
         "api_build": API_BUILD_ID,
         "persistencia": persist.get("modo"),
-        "banco_ok": None if persist.get("modo") != "postgres" else persist.get("ultimo_erro") is None,
+        "banco_configurado": banco["configurado"],
+        "banco_ok": banco["acessivel"],
+        "banco": banco,
+        "snapshot_carregado": persist.get("carregado"),
+        "somente_leitura": persist.get("somente_leitura", False),
     }
 
 

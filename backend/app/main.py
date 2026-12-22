@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.admin_routes import router as admin_router
 from app.api.simple_routes import router
+from app.core.admin_auth import assert_admin_routes_protected
 from app.core.config import get_settings
 from app.services.persistence_runtime import PersistenceRuntime, get_runtime, set_runtime
 
@@ -35,7 +36,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="2.6.0",
+    version="2.6.1",
     description="Consulta operacional pública (sem login) com API administrativa protegida.",
     docs_url=None if settings.is_production else "/docs",
     redoc_url=None if settings.is_production else "/redoc",
@@ -55,6 +56,7 @@ app.add_middleware(
 
 app.include_router(router, prefix=settings.api_prefix)
 app.include_router(admin_router, prefix=settings.api_prefix)
+assert_admin_routes_protected(app)
 
 
 @app.exception_handler(Exception)

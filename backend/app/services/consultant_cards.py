@@ -21,7 +21,7 @@ from app.services.simple_store import (
 
 NO_SEGMENT = "__geral__"
 
-API_BUILD_ID = "2.6.0-persistencia-admin-horas"
+API_BUILD_ID = "2.6.1-rollback-seguro"
 
 
 @dataclass

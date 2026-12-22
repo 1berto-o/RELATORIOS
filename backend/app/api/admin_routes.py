@@ -18,7 +18,7 @@ from starlette.datastructures import UploadFile
 from app.core.admin_auth import require_admin
 from app.core.config import Settings, get_settings
 from app.db.postgres import DatabaseUnavailable
-from app.services.persistence_runtime import get_runtime
+from app.services.persistence_runtime import PersistenceReadOnly, get_runtime
 from app.services.product_catalog import default_selected_ids
 from app.services.sgt_client import SgtApiError, SgtAuthError, SgtClient
 from app.services.sgt_sync import build_state_from_raw, collect_sgt_data
@@ -47,8 +47,19 @@ def import_in_progress() -> bool:
     return _import_lock.locked()
 
 
-def _db_error(exc: DatabaseUnavailable) -> HTTPException:
+def _db_error(exc: DatabaseUnavailable | PersistenceReadOnly) -> HTTPException:
     return HTTPException(status_code=503, detail=str(exc))
+
+
+def _require_writable() -> None:
+    """Recusa a operação antes de qualquer efeito se a persistência estiver bloqueada."""
+    runtime = get_runtime()
+    if runtime is None or not runtime.enabled:
+        return
+    try:
+        runtime.ensure_writable()
+    except (DatabaseUnavailable, PersistenceReadOnly) as exc:
+        raise _db_error(exc) from exc
 
 
 def _require_persistence():
@@ -133,6 +144,9 @@ def _run_sgt_sync_job(settings: Settings, execution_id: int) -> None:
         # Mensagem pública (status) sem detalhes do destino do banco.
         error_msg = "Banco de dados indisponível durante a sincronização. Dados anteriores preservados."
         logger.warning("SGT sync sem banco: %s", exc)
+    except PersistenceReadOnly as exc:
+        error_msg = f"{exc} Dados anteriores preservados."
+        logger.warning("SGT sync recusada: %s", exc)
     except Exception as exc:  # noqa: BLE001 — captura para liberar lock
         error_msg = f"Falha inesperada na sincronização SGT: {exc.__class__.__name__}"
         logger.exception("SGT sync unexpected error")
@@ -148,6 +162,7 @@ def _start_sync(settings: Settings) -> dict:
             status_code=503,
             detail="Integração SGT não configurada (SGT_INTEGRATION_TOKEN ausente).",
         )
+    _require_writable()
     if import_in_progress():
         raise HTTPException(
             status_code=409,
@@ -192,6 +207,7 @@ async def import_excel(request: Request, settings: Settings = Depends(get_settin
             status_code=409,
             detail="Há uma sincronização SGT em andamento. Aguarde a conclusão antes de importar.",
         )
+    _require_writable()
     name, raw = await _read_single_upload(request, settings, max_bytes=settings.max_upload_bytes)
     name = name or "planilha.xlsx"
     if not name.lower().endswith(".xlsx"):
@@ -217,7 +233,7 @@ async def import_excel(request: Request, settings: Settings = Depends(get_settin
             try:
                 run_id = runtime.begin_run(source_kind="excel", source_label=name)
                 runtime.publish_excel(run_id, filename=name, content=raw, state=state)
-            except DatabaseUnavailable as exc:
+            except (DatabaseUnavailable, PersistenceReadOnly) as exc:
                 if run_id is not None:
                     runtime.fail_run(run_id, str(exc))
                 raise _db_error(exc) from exc
@@ -253,8 +269,8 @@ def clear_data() -> dict:
     deactivated = None
     if runtime is not None and runtime.enabled:
         try:
-            deactivated = runtime.run_admin(runtime.store.deactivate)
-        except DatabaseUnavailable as exc:
+            deactivated = runtime.run_admin(runtime.store.deactivate, write=True)
+        except (DatabaseUnavailable, PersistenceReadOnly) as exc:
             raise _db_error(exc) from exc
         runtime.active_run_id = None
     clear_state()
@@ -281,11 +297,11 @@ def activate_run(run_id: int) -> dict:
     if sync_guard.snapshot().running or import_in_progress():
         raise HTTPException(status_code=409, detail="Há uma carga em andamento. Aguarde a conclusão.")
     try:
-        runtime.run_admin(lambda conn: runtime.store.activate_existing(conn, run_id))
+        runtime.run_admin(lambda conn: runtime.store.activate_existing(conn, run_id), write=True)
         state = runtime.reload_active()
     except SnapshotValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except DatabaseUnavailable as exc:
+    except (DatabaseUnavailable, PersistenceReadOnly) as exc:
         raise _db_error(exc) from exc
     return {"ok": True, "snapshot_ativo": state.sync_run_id, "stats": state.stats}
 
@@ -326,16 +342,17 @@ async def restore(request: Request, settings: Settings = Depends(get_settings)) 
     runtime = _require_persistence()
     if sync_guard.snapshot().running or import_in_progress():
         raise HTTPException(status_code=409, detail="Há uma carga em andamento. Aguarde a conclusão.")
+    _require_writable()
     # Backups comprimidos podem ser maiores que planilhas; limite fixo de 50 MB.
     _name, raw = await _read_single_upload(request, settings, max_bytes=50 * 1024 * 1024)
     if not raw.startswith(_GZIP_MAGIC) and not raw.lstrip().startswith(b"{"):
         raise HTTPException(status_code=400, detail="Arquivo de backup inválido.")
     try:
-        payload = decode_backup(raw)
-        run_id = runtime.run_admin(lambda conn: runtime.store.restore_backup(conn, payload))
+        payload = decode_backup(raw, max_bytes=settings.backup_max_decompressed_mb * 1024 * 1024)
+        run_id = runtime.run_admin(lambda conn: runtime.store.restore_backup(conn, payload), write=True)
         state = runtime.reload_active()
     except SnapshotValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except DatabaseUnavailable as exc:
+    except (DatabaseUnavailable, PersistenceReadOnly) as exc:
         raise _db_error(exc) from exc
     return {"ok": True, "snapshot_ativo": run_id, "stats": state.stats}

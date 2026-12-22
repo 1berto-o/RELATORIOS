@@ -16,6 +16,7 @@ Exemplos:
   python tools/gestor_admin.py runs
   python tools/gestor_admin.py activate 12 --yes
   python tools/gestor_admin.py backup --out backups --keep 14
+  python tools/gestor_admin.py verify backups/20261221-101500-gestor-bp-snapshot-12.json.gz
   python tools/gestor_admin.py restore backups/gestor-bp-snapshot-12.json.gz --yes
   python tools/gestor_admin.py clear --yes
   python tools/gestor_admin.py db
@@ -24,6 +25,9 @@ Exemplos:
 from __future__ import annotations
 
 import argparse
+import base64
+import gzip
+import hashlib
 import json
 import os
 import sys
@@ -36,6 +40,15 @@ from pathlib import Path
 
 DEFAULT_API = "https://gestor-bp-api.onrender.com/api"
 TIMEOUT = 120
+BACKUP_FORMAT = "gestor-bp-backup"
+BACKUP_TABLES = (
+    "produtos",
+    "colaboradores",
+    "clientes",
+    "atendimentos",
+    "producao_apropriada",
+    "responsaveis_estimados",
+)
 
 
 class AdminError(RuntimeError):
@@ -114,6 +127,52 @@ def _multipart(field: str, filename: str, content: bytes, mime: str) -> tuple[by
     ).encode("utf-8")
     tail = f"\r\n--{boundary}--\r\n".encode("utf-8")
     return head + content + tail, f"multipart/form-data; boundary={boundary}"
+
+
+def verify_backup_bytes(data: bytes) -> dict:
+    """Valida um backup localmente (sem rede): gzip, formato, tabelas e integridade."""
+    try:
+        raw = gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+        payload = json.loads(raw.decode("utf-8"))
+    except (OSError, EOFError, ValueError, UnicodeDecodeError) as exc:
+        raise AdminError(f"Backup ilegível ou corrompido ({exc.__class__.__name__}).") from None
+    if not isinstance(payload, dict) or payload.get("format") != BACKUP_FORMAT:
+        raise AdminError("Arquivo não é um backup GESTOR B+P.")
+    run = payload.get("run") or {}
+    summary = {
+        "arquivo_sha256": hashlib.sha256(data).hexdigest(),
+        "snapshot": run.get("id"),
+        "tipo": run.get("data_kind"),
+        "sincronizado_em": run.get("synced_at"),
+        "exportado_em": payload.get("exported_at"),
+    }
+    if run.get("data_kind") == "excel":
+        excel = payload.get("excel") or {}
+        content = base64.b64decode(excel.get("content_b64") or "")
+        if hashlib.sha256(content).hexdigest() != excel.get("sha256"):
+            raise AdminError("Planilha do backup corrompida (sha256 divergente).")
+        summary["planilha_bytes"] = len(content)
+        summary["integridade"] = "verificada"
+        return summary
+    tables = payload.get("tables") or {}
+    missing = [t for t in BACKUP_TABLES if not isinstance(tables.get(t), list)]
+    if missing:
+        raise AdminError(f"Backup incompleto: tabela(s) ausente(s): {', '.join(missing)}.")
+    counts = {t: len(tables[t]) for t in BACKUP_TABLES}
+    summary["linhas"] = counts
+    integrity = payload.get("integrity")
+    if integrity is None:
+        summary["integridade"] = "ausente (backup de formato anterior)"
+        return summary
+    if not isinstance(integrity, dict):
+        raise AdminError("Bloco de integridade do backup inválido.")
+    canonical = json.dumps(tables, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    if integrity.get("row_counts") != counts:
+        raise AdminError("Backup corrompido: contagem de linhas divergente.")
+    if integrity.get("sha256") != hashlib.sha256(canonical.encode("utf-8")).hexdigest():
+        raise AdminError("Backup corrompido: sha256 divergente.")
+    summary["integridade"] = "verificada"
+    return summary
 
 
 def _print(obj) -> None:
@@ -218,10 +277,12 @@ def cmd_backup(args) -> None:
     name = "gestor-bp-snapshot.json.gz"
     if "filename=" in disposition:
         name = disposition.split("filename=", 1)[1].strip('"; ')
+    summary = verify_backup_bytes(data)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     target = out / f"{stamp}-{Path(name).name}"
     target.write_bytes(data)
-    print(f"Backup salvo: {target} ({len(data) / 1024:.1f} KiB)")
+    print(f"Backup salvo e verificado: {target} ({len(data) / 1024:.1f} KiB)")
+    print(f"  sha256 do arquivo: {summary['arquivo_sha256']}")
     if args.keep:
         files = sorted(out.glob("*-gestor-bp-snapshot-*.json.gz"))
         for old in files[: max(0, len(files) - int(args.keep))]:
@@ -229,9 +290,14 @@ def cmd_backup(args) -> None:
             print(f"Removido (retenção): {old.name}")
 
 
+def cmd_verify(args) -> None:
+    _print(verify_backup_bytes(Path(args.file).read_bytes()))
+
+
 def cmd_restore(args) -> None:
     _confirm(args, "restore")
     path = Path(args.file)
+    verify_backup_bytes(path.read_bytes())
     _wake()
     body, ctype = _multipart("file", path.name, path.read_bytes(), "application/gzip")
     _print(_request("POST", "/admin/restore", body=body, content_type=ctype))
@@ -264,6 +330,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keep", type=int, default=0, help="mantém apenas os N mais recentes")
     p.add_argument("--run-id", type=int, default=None)
     p.set_defaults(fn=cmd_backup)
+    p = sub.add_parser("verify", help="verifica a integridade de um backup local (sem rede)")
+    p.add_argument("file")
+    p.set_defaults(fn=cmd_verify)
     p = sub.add_parser("restore", help="restaura backup como novo snapshot ativo")
     p.add_argument("file")
     p.add_argument("--yes", action="store_true")

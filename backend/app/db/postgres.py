@@ -1,14 +1,17 @@
 """Pool de conexões PostgreSQL (Neon em produção).
 
+- Conexão DIRETA do Neon (host sem "-pooler"): statement_timeout e timezone são enviados
+  como parâmetros de inicialização (`options`), que o pooler do Neon (PgBouncer) rejeita.
 - min_size=0: sem conexões ociosas, permitindo a suspensão automática do Neon.
 - check_connection: valida a conexão ao retirá-la do pool, reconectando após a suspensão.
 - SSL obrigatório para hosts remotos quando a URL não define sslmode.
-- prepare_threshold=None: compatível com o pooler do Neon (PgBouncer em modo transação).
 """
 
 from __future__ import annotations
 
 import logging
+import math
+import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
@@ -23,6 +26,22 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", ""}
 
 class DatabaseUnavailable(Exception):
     """Banco inacessível (rede, credencial, suspensão ou timeout)."""
+
+
+class DatabaseProbeError(Exception):
+    """Falha da verificação de saúde: estado é 'indisponivel', 'timeout' ou 'falha_consulta'."""
+
+    def __init__(self, estado: str) -> None:
+        super().__init__(estado)
+        self.estado = estado
+
+
+def is_pooled_host(url: str) -> bool:
+    try:
+        host = str(conninfo_to_dict(url).get("host") or "")
+    except psycopg.ProgrammingError:
+        return False
+    return "-pooler" in host
 
 
 def connection_kwargs(
@@ -63,17 +82,24 @@ class Database:
         max_size: int = 4,
     ) -> None:
         self.target = safe_target(url)
+        if is_pooled_host(url):
+            logger.warning(
+                "DATABASE_URL aponta para o pooler do Neon (-pooler); use a conexão direta. "
+                "O pooler rejeita os parâmetros de inicialização desta aplicação."
+            )
+        self._url = url
         self._timeout = float(connect_timeout) + 5.0
+        self._kwargs = connection_kwargs(
+            url,
+            connect_timeout=connect_timeout,
+            statement_timeout_ms=statement_timeout_ms,
+        )
         self.pool = ConnectionPool(
             conninfo=url,
             min_size=0,
             max_size=max(1, int(max_size)),
             open=False,
-            kwargs=connection_kwargs(
-                url,
-                connect_timeout=connect_timeout,
-                statement_timeout_ms=statement_timeout_ms,
-            ),
+            kwargs=self._kwargs,
             check=ConnectionPool.check_connection,
             max_idle=120.0,
             timeout=self._timeout,
@@ -101,7 +127,25 @@ class Database:
                 f"Banco de dados indisponível ({self.target}): {exc.__class__.__name__}."
             ) from exc
 
-    def ping(self) -> bool:
-        with self.connection() as conn:
-            conn.execute("SELECT 1")
-        return True
+    def probe(self, timeout: float) -> float:
+        """Abre uma conexão nova e executa SELECT 1; devolve a latência em ms.
+
+        Não usa o pool: diferencia banco recusando conexões de pool esgotado e não
+        retém conexão ociosa (o Neon continua podendo suspender).
+        """
+        kwargs = {**self._kwargs, "connect_timeout": max(1, math.ceil(timeout))}
+        started = time.monotonic()
+        try:
+            with psycopg.connect(self._url, autocommit=True, **kwargs) as conn:
+                conn.execute("SELECT set_config('statement_timeout', %s, false)", (f"{int(timeout * 1000)}ms",))
+                row = conn.execute("SELECT 1").fetchone()
+        except psycopg.errors.QueryCanceled as exc:
+            raise DatabaseProbeError("timeout") from exc
+        except psycopg.OperationalError as exc:
+            estado = "timeout" if "timeout" in str(exc).lower() else "indisponivel"
+            raise DatabaseProbeError(estado) from exc
+        except psycopg.Error as exc:
+            raise DatabaseProbeError("falha_consulta") from exc
+        if not row or row[0] != 1:
+            raise DatabaseProbeError("falha_consulta")
+        return (time.monotonic() - started) * 1000.0

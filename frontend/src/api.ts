@@ -36,30 +36,6 @@ async function parseError(res: Response): Promise<string> {
   return typeof detail === "string" ? detail : JSON.stringify(detail);
 }
 
-/** Acorda a API no Render Free antes de uploads longos. */
-export async function ensureApiAwake(): Promise<void> {
-  if (!API_BASE) {
-    throw new Error(
-      "API não configurada. Defina VITE_API_BASE_URL no build (URL do backend incluindo /api)."
-    );
-  }
-  const waitsMs = [0, 2000, 3000, 5000, 8000, 12000];
-  let lastErr: unknown;
-  for (const wait of waitsMs) {
-    if (wait > 0) {
-      await new Promise((resolve) => window.setTimeout(resolve, wait));
-    }
-    try {
-      const res = await fetch(`${API_BASE}/health`, { method: "GET", cache: "no-store" });
-      if (res.ok) return;
-      lastErr = new Error(`Health HTTP ${res.status}`);
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  throw networkErrorMessage(lastErr);
-}
-
 function withFilterQuery(
   path: string,
   opts?: { productIds?: string[] | null; groupIds?: string[] | null }

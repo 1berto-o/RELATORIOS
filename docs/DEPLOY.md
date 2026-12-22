@@ -12,10 +12,11 @@ executados pela ferramenta local `tools/gestor_admin.py` (ver `docs/PERSISTENCIA
 |--------|------------|--------|
 | Frontend | Cloudflare Workers (Static Assets) | Site estático React/Vite |
 | Backend | Render (Web Service, Free) | API FastAPI; memória = cache do snapshot ativo |
-| Banco | Neon PostgreSQL (Free) | Snapshots versionados (fonte dos dados) |
+| Banco | Neon PostgreSQL (Free, conexão direta) | Snapshots versionados (fonte dos dados) |
 | Código | GitHub | Repositório |
 
-Sem `DATABASE_URL`, a API funciona em modo memória (dados perdidos a cada reinício).
+Produção exige `DATABASE_URL`. Sem ela a API opera em modo memória, previsto apenas para
+desenvolvimento e testes (dados perdidos a cada reinício). Reversões: `docs/ROLLBACK.md`.
 
 ## 2. Fluxo único de publicação do frontend (obrigatório)
 
@@ -92,7 +93,8 @@ URL: `https://relatorios.humbertobezerradeoliveira.workers.dev`
 | Root Directory | `backend` |
 | Build Command | `pip install -r requirements.txt` |
 | Start Command | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
-| Health Check Path | `/api/health` |
+| Health Check Path | `/api/health/live` (não consulta o banco) |
+| Auto-Deploy | **Off** (deploy somente pelo workflow com gate, seção 6.1) |
 
 Variáveis:
 
@@ -108,9 +110,12 @@ Variáveis:
 | `SGT_HTTP_TIMEOUT` | Não | padrão `45` |
 | `SGT_PAGE_LIMIT` | Não | padrão `100` |
 | `ADMIN_API_TOKEN` | Para operações administrativas | ≥ 32 caracteres; sem ele toda rota administrativa responde 503 |
-| `DATABASE_URL` | Para persistência | connection string do Neon (somente no painel do Render) |
+| `DATABASE_URL` | Sim (produção) | connection string **direta** do Neon (host sem `-pooler`; a pooled é incompatível), somente no painel do Render |
 | `DB_POOL_MAX_SIZE` | Não | padrão `4` |
 | `DB_SNAPSHOT_RETENTION` | Não | snapshots concluídos mantidos (padrão `3`) |
+| `PERSISTENCE_READ_ONLY` | Não | `true` = contingência: lê o snapshot ativo e bloqueia gravações (`docs/ROLLBACK.md`) |
+| `DB_HEALTH_TIMEOUT` / `DB_HEALTH_CACHE_SECONDS` | Não | verificação do banco em `/api/health` (padrões `5` e `30`) |
+| `ADMIN_CLIENT_IP_HEADER` / `ADMIN_TRUSTED_PROXY_HOPS` | Não | origem do cliente no limite de tentativas (padrões `cf-connecting-ip` e `1`) |
 
 Alternativa: blueprint `render.yaml` na raiz.
 
@@ -120,10 +125,22 @@ Alternativa: blueprint `render.yaml` na raiz.
 - Credenciais de cookies **não** são usadas.
 - CORS restringe origens do browser; **não** substitui autenticação.
 
+## 5.1 Limite de tentativas administrativas
+
+- 10 tentativas inválidas em 5 minutos bloqueiam **somente a origem que errou** (HTTP 429 com
+  `Retry-After`); uma autenticação válida zera o contador daquela origem.
+- Origem: `CF-Connecting-IP` (definido pela Cloudflare na frente do Render; valor enviado pelo
+  cliente é rejeitado). Sem ele, a entrada do `X-Forwarded-For` acrescentada pelo proxy
+  confiável (`ADMIN_TRUSTED_PROXY_HOPS`); entradas à esquerda, controladas pelo cliente, são
+  ignoradas. IPv6 é agrupado por prefixo /64.
+- A proteção contra força bruta distribuída é a entropia do segredo (≥ 32 caracteres;
+  o procedimento gera 64).
+
 ## 6. Testar
 
 1. Abrir o Worker — deve ir direto à interface (sem login).
-2. `GET /api/health` → `{"status":"ok","api_build":"…"}`.
+2. `GET /api/health/live` → `{"status":"ok","api_build":"…"}`; `GET /api/health` →
+   `banco_configurado=true`, `banco_ok=true` (campos em `docs/PERSISTENCIA_E_BACKUP.md`, seção 3).
 3. `GET /api/meta` → `features.funcionarios_cards` e `funcionarios_catalogo` em `true`.
 4. `GET /api/funcionarios/cards` e `/api/funcionarios/catalogo` → **200** (não 404).
 
@@ -135,10 +152,18 @@ reinício; não é necessário sincronizar de novo. A sincronização é feita c
 
 Workflow: `.github/workflows/render-backend-deploy.yml`
 
+Mecanismo **único** de deploy do backend:
+
 1. Criar API Key em [Render → Account Settings → API Keys](https://dashboard.render.com/u/settings#api-keys) (escopo de deploy no workspace).
 2. No GitHub `1berto-o/RELATORIOS`: **Settings → Secrets and variables → Actions** → secret `RENDER_API_KEY`.
-3. A cada push em `main` que altere `backend/` ou `render.yaml`, o workflow dispara deploy e aguarda status `live`.
-4. Deploy manual alternativo: **Actions** → **Deploy backend (Render)** → **Run workflow**.
+3. A cada push em `main` que altere `backend/` ou `render.yaml`: job `security-gate` (testes de
+   segurança + suíte completa com PostgreSQL descartável) → `trigger-deploy` (deploy do commit
+   testado, aguarda `live`) → `smoke-test` (rotas administrativas devem responder 401/503).
+4. Deploy manual alternativo: **Actions** → **Deploy backend (Render)** → **Run workflow** (passa pelo mesmo gate).
+5. **Auto-Deploy do Render deve estar Off** (Settings → Build & Deploy → Auto-Deploy → Off).
+   Com On Commit, cada merge gera dois deploys do mesmo commit, e um deles sem o gate.
+   O `render.yaml` declara `autoDeployTrigger: "off"`, mas só vale se o serviço for gerenciado
+   pelo Blueprint; caso contrário, ajustar no painel.
 
 Sem o secret, o job falha no passo de validação (não imprime o valor da chave).
 
@@ -147,17 +172,17 @@ Sem o secret, o job falha no passo de validação (não imprime o valor da chave
 Se `main` no GitHub estiver à frente e as rotas novas continuarem em 404:
 
 - Confirmar no Dashboard que o serviço aponta para `1berto-o/RELATORIOS`, branch `main`, Root Directory `backend`.
-- Disparar **Manual Deploy** → **Clear build cache** (deploy).
+- Reexecutar o workflow **Deploy backend (Render)** (preferível ao Manual Deploy do painel,
+  que não passa pelo gate).
 - Validar `GET /api/meta` antes de considerar o backend atualizado.
-3. Importar um `.xlsx`.
-4. Listar funcionários e empresas em execução.
 
 ## 7. Reinício da API
 
 - Com PostgreSQL: o snapshot ativo é recarregado na inicialização (primeira consulta pode
   aguardar o cold start do Render e a retomada do Neon).
-- Sem PostgreSQL (modo memória): dados perdidos; é necessário sincronizar novamente.
+- Sem PostgreSQL (modo memória, somente desenvolvimento): dados perdidos a cada reinício.
 - Causas comuns no plano gratuito: sleep, redeploy, crash.
+- Problemas após um deploy: `docs/ROLLBACK.md` (nunca reverter para versão sem proteção administrativa).
 
 ## 8. Limitações do plano gratuito
 
