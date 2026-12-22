@@ -209,3 +209,23 @@ python tools/gestor_admin.py restore <arquivo>.json.gz --yes
 | Dados incorretos publicados | `runs` → `activate <id anterior> --yes` |
 | Projeto Neon perdido | Criar projeto Free, atualizar `DATABASE_URL` (conexão direta) no Render, aguardar inicialização e `restore` do último backup |
 | Problema na versão implantada | Seguir `docs/ROLLBACK.md` (nunca remover `DATABASE_URL` nem voltar a versão sem proteção administrativa) |
+| Sincronização automática falhando | Ver o log do workflow “Sincronização SGT” (seção 11); dados anteriores permanecem ativos |
+
+## 11. Sincronização automática (GitHub Actions)
+
+- Workflow `.github/workflows/sgt-sync.yml`, a cada 6 horas (00:17, 06:17, 12:17 e 18:17 em
+  America/Sao_Paulo) e sob demanda (**Actions → Sincronização SGT → Run workflow**).
+- Executa a mesma rotina oficial: `python tools/gestor_admin.py sync --wait --skip-if-running`.
+  Não há lógica de sincronização no workflow; o backend coleta, valida e publica.
+- Segredo: `GESTOR_ADMIN_TOKEN` (mesmo valor do `ADMIN_API_TOKEN` do Render) somente no
+  environment `sgt-sync`, restrito à branch `main`. Ao trocar o segredo no Render, atualizar
+  também esse environment.
+- Concorrência: grupo `sgt-sync` no GitHub (uma execução por vez) e trava do backend (HTTP 409).
+  Com outra carga em andamento, a execução programada termina como “ignorada”, sem erro.
+- Cada execução registra início, término, duração e resultado no log e no resumo do job; o
+  backend registra a execução em `sync_runs` (`gestor_admin.py runs`).
+- Sucesso exige snapshot novo publicado; falha, tempo esgotado ou reinício do serviço durante a
+  coleta encerram o job com erro e mantêm o snapshot anterior ativo.
+- Limites: o agendador do GitHub pode atrasar execuções; em repositório público, agendamentos
+  são desativados após 60 dias sem atividade no repositório (reativar em Actions). Cada
+  execução acorda o Render Free (primeira resposta pode levar cerca de 1 minuto).

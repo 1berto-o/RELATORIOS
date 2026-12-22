@@ -1,0 +1,49 @@
+name: Sincronização SGT
+
+# Sincronização automática com o SGT a cada 6 horas, pela rotina oficial
+# (tools/gestor_admin.py sync --wait -> POST /api/admin/sync/sgt). Coleta, validação e
+# publicação acontecem no backend: o snapshot ativo só é substituído após a conclusão
+# validada, e qualquer falha preserva os dados anteriores.
+#
+# Segredo: GESTOR_ADMIN_TOKEN somente no environment "sgt-sync", restrito à branch main
+# (workflows de outras branches ou de pull requests não o recebem). O repositório é público:
+# o log mostra apenas informações já públicas em /api/status.
+
+on:
+  schedule:
+    # 00:17, 06:17, 12:17 e 18:17 em America/Sao_Paulo (cron do GitHub é UTC). Minuto fora
+    # da hora cheia para reduzir atrasos do agendador.
+    - cron: "17 3,9,15,21 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sgt-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: sgt-sync
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Sincronizar com o SGT (rotina oficial)
+        env:
+          GESTOR_ADMIN_TOKEN: ${{ secrets.GESTOR_ADMIN_TOKEN }}
+          GESTOR_API_URL: https://gestor-bp-api.onrender.com/api
+          PYTHONUNBUFFERED: "1"
+        run: |
+          if [ -z "$GESTOR_ADMIN_TOKEN" ]; then
+            echo "::error::GESTOR_ADMIN_TOKEN não configurado no environment sgt-sync."
+            exit 1
+          fi
+          python tools/gestor_admin.py sync --wait --timeout 1500 --skip-if-running
