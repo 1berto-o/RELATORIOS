@@ -150,17 +150,66 @@ def test_migracoes_sao_somente_aditivas():
         assert not _DESTRUCTIVE.search(sql), f"migração destrutiva: {path.name}"
 
 
+WORKFLOWS = REPO / ".github" / "workflows"
+
+
 def test_pipeline_tem_um_unico_deploy_condicionado_aos_testes():
     render = (REPO / "render.yaml").read_text(encoding="utf-8")
     assert re.search(r'^\s*autoDeployTrigger:\s*"off"\s*$', render, re.MULTILINE)
     assert not re.search(r"^\s*autoDeploy:\s*true", render, re.MULTILINE)
     assert "healthCheckPath: /api/health/live" in render
-    wf = (REPO / ".github" / "workflows" / "render-backend-deploy.yml").read_text(encoding="utf-8")
-    deploy_job = wf.split("trigger-deploy:", 1)[1]
+    assert re.search(r"^\s*startCommand:\s*python -m app\.security_check && uvicorn ", render, re.MULTILINE)
+    wf = (WORKFLOWS / "render-backend-deploy.yml").read_text(encoding="utf-8")
+    assert re.search(r"^\s*uses:\s*\./\.github/workflows/security-gate\.yml\s*$", wf, re.MULTILINE)
+    deploy_job = wf.split("trigger-deploy:", 1)[1].split("smoke-test:", 1)[0]
     assert re.search(r"^\s*needs:\s*security-gate\s*$", deploy_job, re.MULTILINE)
-    assert "tests/test_admin_security.py tests/test_rollback_safety.py" in wf
+    assert re.search(r"^\s*environment:\s*production\s*$", deploy_job, re.MULTILINE)
     assert "commitId" in wf  # implanta exatamente o commit testado
     assert "smoke-test:" in wf and "needs: trigger-deploy" in wf
+
+
+def test_security_gate_roda_em_todo_pull_request():
+    import yaml
+
+    wf = yaml.safe_load((WORKFLOWS / "security-gate.yml").read_text(encoding="utf-8"))
+    triggers = wf.get(True, wf.get("on"))  # PyYAML lê a chave "on" como True
+    assert "pull_request" in triggers and not triggers["pull_request"]  # sem filtro de caminhos
+    assert "workflow_call" in triggers
+    steps = " ".join(s.get("run", "") for s in wf["jobs"]["security-gate"]["steps"])
+    assert "python -m app.security_check" in steps
+    assert "tests/test_admin_security.py tests/test_rollback_safety.py" in steps
+    assert re.search(r"python -m pytest -q -p no:cacheprovider\s*$", steps)
+
+
+def test_verificacao_de_inicializacao_do_render():
+    from app.security_check import main
+
+    assert main() == 0
+    leak = APIRouter()
+
+    @leak.post("/sync/sgt")
+    def legacy_sync():
+        return {}
+
+    assert main(_app_with(leak)) == 1
+
+
+def test_verificacao_de_inicializacao_em_processo_separado():
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k not in {"DATABASE_URL", "TEST_DATABASE_URL"}}
+    proc = subprocess.run(
+        [sys.executable, "-m", "app.security_check"],
+        cwd=REPO / "backend",
+        env={**env, "PYTHONPATH": ".", "PYTHONIOENCODING": "utf-8"},
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "Verificação de segurança OK" in proc.stdout
 
 
 def test_documentacao_nao_recomenda_pooler_nem_rollback_inseguro():

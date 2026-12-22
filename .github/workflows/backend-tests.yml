@@ -1,7 +1,7 @@
 name: Backend tests
 
+# Pushes em branches de trabalho; pull requests usam o workflow "Security gate".
 on:
-  pull_request:
   push:
     branches-ignore: [main]
     paths:

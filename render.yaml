@@ -13,7 +13,8 @@ services:
     autoDeployTrigger: "off"
     branch: main
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    # A verificação impede que uma versão sem proteção administrativa entre no ar.
+    startCommand: python -m app.security_check && uvicorn app.main:app --host 0.0.0.0 --port $PORT
     # Liveness sem banco: indisponibilidade do Neon não reinicia a API.
     healthCheckPath: /api/health/live
     envVars:

@@ -115,7 +115,7 @@ Variáveis:
 | `DB_SNAPSHOT_RETENTION` | Não | snapshots concluídos mantidos (padrão `3`) |
 | `PERSISTENCE_READ_ONLY` | Não | `true` = contingência: lê o snapshot ativo e bloqueia gravações (`docs/ROLLBACK.md`) |
 | `DB_HEALTH_TIMEOUT` / `DB_HEALTH_CACHE_SECONDS` | Não | verificação do banco em `/api/health` (padrões `5` e `30`) |
-| `ADMIN_CLIENT_IP_HEADER` / `ADMIN_TRUSTED_PROXY_HOPS` | Não | origem do cliente no limite de tentativas (padrões `cf-connecting-ip` e `1`) |
+| `ADMIN_CLIENT_IP_HEADER` / `ADMIN_TRUSTED_PROXY_HOPS` | Não | origem do cliente no limite de tentativas (padrões `cf-connecting-ip` e `0`; não alterar no Render) |
 
 Alternativa: blueprint `render.yaml` na raiz.
 
@@ -127,14 +127,29 @@ Alternativa: blueprint `render.yaml` na raiz.
 
 ## 5.1 Limite de tentativas administrativas
 
-- 10 tentativas inválidas em 5 minutos bloqueiam **somente a origem que errou** (HTTP 429 com
-  `Retry-After`); uma autenticação válida zera o contador daquela origem.
-- Origem: `CF-Connecting-IP` (definido pela Cloudflare na frente do Render; valor enviado pelo
-  cliente é rejeitado). Sem ele, a entrada do `X-Forwarded-For` acrescentada pelo proxy
-  confiável (`ADMIN_TRUSTED_PROXY_HOPS`); entradas à esquerda, controladas pelo cliente, são
-  ignoradas. IPv6 é agrupado por prefixo /64.
-- A proteção contra força bruta distribuída é a entropia do segredo (≥ 32 caracteres;
-  o procedimento gera 64).
+- 10 tentativas **inválidas** em 5 minutos fazem as tentativas inválidas seguintes daquela
+  origem receberem HTTP 429 (`Retry-After`) enquanto continuarem; o bloqueio termina 5 minutos
+  após cessarem.
+- O segredo correto **nunca é bloqueado** e zera o contador da origem: terceiros que
+  compartilham a origem (mesma rede/NAT, origem não identificada) não impedem o administrador.
+- Consequência: a resistência a força bruta vem do segredo, não do limite. `ADMIN_API_TOKEN`
+  exige ≥ 32 caracteres e ≥ 10 distintos e deve ser gerado com `secrets.token_urlsafe(48)`
+  (≈ 384 bits). O limite reduz ruído e registra tentativas, sem ser a barreira principal.
+- Origem da tentativa:
+  1. `CF-Connecting-IP`, aceito uma única vez e com IP válido. Na entrada pública do Render a
+     Cloudflare o define e recusa requisições que já o tragam (HTTP 403, erro 1000:
+     documentação da Cloudflare/Render, confirmado em teste contra `onrender.com`).
+  2. `X-Forwarded-For` é ignorado (`ADMIN_TRUSTED_PROXY_HOPS=0`): a Cloudflare acrescenta ao
+     valor enviado pelo cliente (entradas à esquerda são forjáveis) e o Render não documenta
+     se/como o seu balanceador altera a cadeia. Valor > 0 só para implantação própria com
+     proxies conhecidos.
+  3. Sem cabeçalho válido: endereço da conexão (no Render, o proxy; chave compartilhada).
+  IPv6 é agrupado por prefixo /64; IPv4 mapeado em IPv6 equivale ao IPv4.
+- Condição da confiança no `CF-Connecting-IP`: tráfego pela entrada pública. A rede privada do
+  Render contorna a Cloudflare, mas serviços web Free não recebem tráfego privado; ao mudar
+  de plano ou adicionar serviços no mesmo workspace/região, reavaliar.
+- Requisições do frontend e diretas ao `onrender.com` seguem o mesmo caminho: o frontend é
+  estático (sem Worker intermediário) e o navegador chama `onrender.com` diretamente.
 
 ## 6. Testar
 
@@ -155,15 +170,24 @@ Workflow: `.github/workflows/render-backend-deploy.yml`
 Mecanismo **único** de deploy do backend:
 
 1. Criar API Key em [Render → Account Settings → API Keys](https://dashboard.render.com/u/settings#api-keys) (escopo de deploy no workspace).
-2. No GitHub `1berto-o/RELATORIOS`: **Settings → Secrets and variables → Actions** → secret `RENDER_API_KEY`.
-3. A cada push em `main` que altere `backend/` ou `render.yaml`: job `security-gate` (testes de
-   segurança + suíte completa com PostgreSQL descartável) → `trigger-deploy` (deploy do commit
-   testado, aguarda `live`) → `smoke-test` (rotas administrativas devem responder 401/503).
+2. No GitHub `1berto-o/RELATORIOS`: **Settings → Environments → `production`** → secret
+   `RENDER_API_KEY` (preferível ao secret do repositório; ver `docs/ROLLBACK.md`, seção 1.1).
+3. A cada push em `main` que altere `backend/` ou `render.yaml`: job `security-gate`
+   (workflow reutilizável `security-gate.yml`: verificação de inicialização, testes de
+   segurança e suíte completa com PostgreSQL descartável) → `trigger-deploy` (environment
+   `production`, deploy do commit testado, aguarda `live`) → `smoke-test` (rotas
+   administrativas devem responder 401/503).
+   O mesmo `security-gate` roda em todo pull request.
 4. Deploy manual alternativo: **Actions** → **Deploy backend (Render)** → **Run workflow** (passa pelo mesmo gate).
 5. **Auto-Deploy do Render deve estar Off** (Settings → Build & Deploy → Auto-Deploy → Off).
    Com On Commit, cada merge gera dois deploys do mesmo commit, e um deles sem o gate.
    O `render.yaml` declara `autoDeployTrigger: "off"`, mas só vale se o serviço for gerenciado
    pelo Blueprint; caso contrário, ajustar no painel.
+6. **Start Command** (Settings → Build & Deploy):
+   `python -m app.security_check && uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
+   Versões sem a verificação ou com rota administrativa desprotegida não iniciam.
+   **Configurar somente depois que a versão ≥ 2.6.1 estiver `live`**: antes disso, o próximo
+   reinício da versão antiga falharia.
 
 Sem o secret, o job falha no passo de validação (não imprime o valor da chave).
 

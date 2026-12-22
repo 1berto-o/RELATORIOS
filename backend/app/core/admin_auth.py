@@ -26,10 +26,12 @@ _MAX_TRACKED_KEYS = 10_000
 
 
 class FailedAttemptLimiter:
-    """Limita tentativas inválidas por origem (janela deslizante, em memória).
+    """Limita tentativas inválidas por origem (janela deslizante, memória limitada).
 
-    O bloqueio vale apenas para a origem que errou: tentativas de terceiros não afetam
-    outras origens, e uma autenticação válida zera o contador da própria origem.
+    Restringe apenas segredos inválidos: o segredo correto é sempre aceito, mesmo de uma
+    origem bloqueada, para que terceiros que compartilham a origem (NAT, proxy, origem não
+    identificada) não consigam bloquear o administrador. A resistência a força bruta vem
+    da entropia do segredo (ver `Settings.admin_token_value`).
     """
 
     def __init__(self, max_keys: int = _MAX_TRACKED_KEYS) -> None:
@@ -37,8 +39,10 @@ class FailedAttemptLimiter:
         self._attempts: dict[str, deque[float]] = {}
         self._max_keys = max_keys
 
-    def _prune(self, key: str, window: float, now: float) -> deque[float]:
-        bucket = self._attempts.setdefault(key, deque())
+    def _prune(self, key: str, window: float, now: float, limit: int) -> deque[float]:
+        bucket = self._attempts.get(key)
+        if bucket is None or bucket.maxlen != limit:
+            bucket = self._attempts[key] = deque(bucket or (), maxlen=limit)
         while bucket and now - bucket[0] > window:
             bucket.popleft()
         return bucket
@@ -56,12 +60,12 @@ class FailedAttemptLimiter:
         with self._lock:
             if key not in self._attempts:
                 return False
-            return len(self._prune(key, window, time.monotonic())) >= limit
+            return len(self._prune(key, window, time.monotonic(), limit)) >= limit
 
-    def register_failure(self, key: str, *, window: float) -> None:
+    def register_failure(self, key: str, *, limit: int, window: float) -> None:
         with self._lock:
             now = time.monotonic()
-            self._prune(key, window, now).append(now)
+            self._prune(key, window, now, limit).append(now)
             self._evict(window, now)
 
     def clear(self, key: str) -> None:
@@ -93,22 +97,37 @@ def _normalize_ip(value: str) -> str | None:
     return str(ip)
 
 
+def _single_header(request: Request, name: str) -> str:
+    """Valor do cabeçalho se presente uma única vez; repetido ou ausente conta como ausente."""
+    values = request.headers.getlist(name)
+    return values[0] if len(values) == 1 else ""
+
+
+_warned_missing_edge_header = False
+
+
 def client_key(request: Request, settings: Settings) -> str:
     """Origem usada no limite de tentativas; nunca um valor escolhido pelo cliente.
 
-    1. Cabeçalho definido pelo proxy de borda (CF-Connecting-IP no Render/Cloudflare).
-    2. X-Forwarded-For lido da direita para a esquerda, pulando os proxies confiáveis
-       (as entradas à esquerda são controladas pelo cliente e são ignoradas).
-    3. Endereço da conexão.
+    1. Cabeçalho da borda (`CF-Connecting-IP`): na entrada pública do Render a Cloudflare o
+       define e recusa (HTTP 403, erro 1000) requisições que já o tragam.
+    2. Somente se `ADMIN_TRUSTED_PROXY_HOPS` > 0: a entrada do X-Forwarded-For na posição
+       do proxy confiável, contada da direita (entradas à esquerda são do cliente).
+    3. Endereço da conexão (no Render, o proxy: todas essas requisições compartilham a chave,
+       o que só afeta tentativas inválidas).
     """
+    global _warned_missing_edge_header
     header = (settings.admin_client_ip_header or "").strip().lower()
     if header:
-        ip = _normalize_ip(request.headers.get(header, ""))
+        ip = _normalize_ip(_single_header(request, header))
         if ip:
             return ip
+        if settings.is_production and not _warned_missing_edge_header:
+            _warned_missing_edge_header = True
+            logger.warning("Cabeçalho de origem ausente ou inválido; limite por endereço da conexão.")
     hops = max(0, int(settings.admin_trusted_proxy_hops))
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if hops and forwarded:
+    forwarded = _single_header(request, "x-forwarded-for") if hops else ""
+    if forwarded:
         parts = [p.strip() for p in forwarded.split(",")]
         if len(parts) >= hops:
             ip = _normalize_ip(parts[-hops])
@@ -139,20 +158,22 @@ def require_admin(
             detail="Operações administrativas desabilitadas: segredo administrativo não configurado.",
         )
     key = client_key(request, settings)
+    presented = _presented_token(request)
+    if presented and hmac.compare_digest(presented.encode(), expected.encode()):
+        failed_attempts.clear(key)
+        return
     limit = max(1, int(settings.admin_max_failed_attempts))
     window = max(1.0, float(settings.admin_failed_window_seconds))
-    if failed_attempts.blocked(key, limit=limit, window=window):
+    already_blocked = failed_attempts.blocked(key, limit=limit, window=window)
+    failed_attempts.register_failure(key, limit=limit, window=window)
+    if already_blocked:
         raise HTTPException(
             status_code=429,
             detail="Muitas tentativas administrativas inválidas. Aguarde alguns minutos.",
             headers={"Retry-After": str(int(window))},
         )
-    presented = _presented_token(request)
-    if not presented or not hmac.compare_digest(presented.encode(), expected.encode()):
-        failed_attempts.register_failure(key, window=window)
-        logger.warning("admin auth rejected path=%s origem=%s", request.url.path, key)
-        raise HTTPException(status_code=401, detail="Operação administrativa não autorizada.")
-    failed_attempts.clear(key)
+    logger.warning("admin auth rejected path=%s origem=%s", request.url.path, key)
+    raise HTTPException(status_code=401, detail="Operação administrativa não autorizada.")
 
 
 def _depends_on(dependant, target) -> bool:

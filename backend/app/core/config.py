@@ -31,12 +31,13 @@ class Settings(BaseSettings):
     admin_api_token: str | None = None
     admin_max_failed_attempts: int = 10
     admin_failed_window_seconds: float = 300.0
-    # Origem do cliente para o limite de tentativas. No Render todo tráfego passa pela
-    # Cloudflare, que define CF-Connecting-IP e rejeita valores enviados pelo cliente.
+    # Origem do cliente para o limite de tentativas. Na entrada pública do Render a Cloudflare
+    # define CF-Connecting-IP e recusa requisições que já o tragam.
     admin_client_ip_header: str = "cf-connecting-ip"
-    # Sem o cabeçalho acima: quantos proxies confiáveis acrescentam entradas ao final do
-    # X-Forwarded-For (0 = ignorar o cabeçalho e usar o endereço da conexão).
-    admin_trusted_proxy_hops: int = 1
+    # Proxies confiáveis que acrescentam entradas ao final do X-Forwarded-For. 0 = ignorar o
+    # cabeçalho: no Render a organização da cadeia não é documentada e o cliente controla
+    # as entradas à esquerda.
+    admin_trusted_proxy_hops: int = 0
 
     # PostgreSQL (Neon em produção, conexão direta — sem "-pooler").
     # Ausente = modo memória (somente desenvolvimento/testes).
@@ -66,9 +67,14 @@ class Settings(BaseSettings):
 
     @property
     def admin_token_value(self) -> str | None:
-        """Segredo administrativo utilizável (mínimo de 32 caracteres) ou None."""
+        """Segredo administrativo utilizável ou None.
+
+        Mínimo de 32 caracteres e 10 caracteres distintos (recusa valores repetitivos; um
+        segredo gerado por `secrets` sempre atende). A proteção contra força bruta depende
+        de o segredo ser aleatório, pois o segredo correto nunca é bloqueado pelo limite.
+        """
         token = (self.admin_api_token or "").strip()
-        return token if len(token) >= 32 else None
+        return token if len(token) >= 32 and len(set(token)) >= 10 else None
 
     @property
     def has_database(self) -> bool:
