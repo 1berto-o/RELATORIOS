@@ -24,6 +24,10 @@ from app.services.hours_ledger import (
     employee_hours_payload,
 )
 from app.services.irregularity import company_irregularity_sort_key
+from app.services.management_indicators import (
+    build_employee_indicators,
+    build_management_indicators,
+)
 from app.services.persistence_runtime import get_runtime
 from app.services.product_catalog import default_selected_ids
 from app.services.service_groups import (
@@ -245,6 +249,7 @@ def meta() -> dict:
             "horas_responsavel_participante": True,
             "persistencia_postgres": True,
             "api_administrativa_protegida": True,
+            "indicadores_gerenciais": True,
         },
     }
 
@@ -451,6 +456,89 @@ def list_consultant_cards(
         "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
         **payload,
         **sync_status_payload(),
+    }
+
+
+MAX_PERIOD_DAYS = 3 * 366
+
+
+def _parse_period(inicio: str | None, fim: str | None) -> tuple[date | None, date | None]:
+    """Datas AAAA-MM-DD (America/Sao_Paulo), inclusivas; vazias = sem limite."""
+    parsed: list[date | None] = []
+    for name, raw in (("inicio", inicio), ("fim", fim)):
+        text = (raw or "").strip()
+        if not text:
+            parsed.append(None)
+            continue
+        try:
+            parsed.append(date.fromisoformat(text))
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Data inválida em '{name}' (use AAAA-MM-DD).")
+    start, end = parsed
+    if start and end:
+        if start > end:
+            raise HTTPException(status_code=400, detail="'inicio' deve ser anterior ou igual a 'fim'.")
+        if (end - start).days + 1 > MAX_PERIOD_DAYS:
+            raise HTTPException(status_code=400, detail="Período máximo de 3 anos.")
+    return start, end
+
+
+@router.get("/indicadores")
+def indicadores_gerenciais(
+    produto: list[str] | None = Query(default=None),
+    grupo: list[str] | None = Query(default=None),
+    inicio: str | None = None,
+    fim: str | None = None,
+) -> dict:
+    """Indicadores gerenciais agregados (visão geral, setores e funcionários)."""
+    state = get_state()
+    selected = _parse_product_filter(produto)
+    selected_groups = _parse_group_filter(grupo)
+    start, end = _parse_period(inicio, fim)
+    payload = build_management_indicators(
+        state,
+        selected_group_ids=selected_groups,
+        selected_product_ids=selected,
+        inicio=start,
+        fim=end,
+        today=today_sao_paulo(),
+    )
+    return {
+        **payload,
+        "produto_ids": sorted(selected) if selected is not None else None,
+        "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
+        **sync_status_payload(),
+    }
+
+
+@router.get("/indicadores/funcionarios/{employee_id}")
+def indicadores_funcionario(
+    employee_id: str,
+    produto: list[str] | None = Query(default=None),
+    grupo: list[str] | None = Query(default=None),
+    inicio: str | None = None,
+    fim: str | None = None,
+) -> dict:
+    """Detalhe gerencial de um funcionário: carga diária, evolução e atendimentos."""
+    state = get_state()
+    selected = _parse_product_filter(produto)
+    selected_groups = _parse_group_filter(grupo)
+    start, end = _parse_period(inicio, fim)
+    payload = build_employee_indicators(
+        state,
+        employee_id,
+        selected_group_ids=selected_groups,
+        selected_product_ids=selected,
+        inicio=start,
+        fim=end,
+        today=today_sao_paulo(),
+    )
+    if not payload.get("found"):
+        raise HTTPException(status_code=404, detail="Funcionário não encontrado")
+    return {
+        **payload,
+        "produto_ids": sorted(selected) if selected is not None else None,
+        "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
     }
 
 

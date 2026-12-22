@@ -81,6 +81,9 @@ class AppState:
     colab_names: dict[str, str] = field(default_factory=dict)
     # Identificador do snapshot persistido que originou este estado (None = só memória).
     sync_run_id: int | None = None
+    # Data (SP) a partir da qual há lançamentos de atendimentos fora do escopo elegível
+    # (snapshot recarregado do PostgreSQL); None = todos os lançamentos coletados.
+    launch_coverage_start: str | None = None
     # Derivados calculados sob demanda para o estado publicado (não persistidos).
     derived_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 

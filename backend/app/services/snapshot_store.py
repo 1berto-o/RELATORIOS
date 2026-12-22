@@ -586,6 +586,7 @@ class SnapshotStore:
         state.stats = dict(active["stats"])
         state.synced_at = active["synced_at"]
         state.sync_run_id = run_id
+        state.launch_coverage_start = window_start.isoformat()
         return state
 
     # ------------------------------------------------------------ backup lógico

@@ -19,6 +19,21 @@ Seleção inicial: Manufatura Enxuta e Eficiência Energética (IDs 869/870 quan
 
 Atendimentos sem horas de produção apropriada aparecem em **Sem consultor identificado**.
 
+## Indicadores gerenciais
+
+Área **Indicadores** (visão geral, setores e funcionários), com os mesmos filtros de grupos e
+projetos e seleção de período. Agregação no backend, em cache por snapshot publicado:
+
+- `GET /api/indicadores?grupo=…&produto=…&inicio=AAAA-MM-DD&fim=AAAA-MM-DD`
+- `GET /api/indicadores/funcionarios/{id}` (mesmos parâmetros): carga diária, evolução e
+  atendimentos sob responsabilidade estimada
+
+Regras: meta de horas por atendimento 76/96/120 h (micro/pequena/demais; consumo acumulado);
+prazo 75/90/120 dias a partir da execução; carga diária ≤ 8 h normal, até 10 h atenção, acima
+excesso (todos os grupos, projetos e status); responsável × participante sem duplicidade;
+datas em America/Sao_Paulo. O período filtra apenas as horas; prazos e metas refletem a posição
+atual. Somente atendimentos Aceito/Em execução são carregados (concluídos indisponíveis).
+
 ## Stack
 
 - **Backend:** FastAPI; PostgreSQL (Neon, conexão direta) com snapshots versionados; memória

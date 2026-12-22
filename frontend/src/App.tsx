@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchConsultantCards,
   fetchEmpresas,
@@ -32,6 +32,9 @@ import {
 import "./styles.css";
 
 type Screen = "funcionarios" | "empresas";
+type View = "consulta" | "indicadores";
+
+const Indicators = lazy(() => import("./Indicators"));
 
 function formatDateLabel(value: string | null | undefined): string {
   if (!value) return "—";
@@ -562,6 +565,7 @@ function EmployeeFilter({
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("funcionarios");
+  const [view, setView] = useState<View>("consulta");
   const [loaded, setLoaded] = useState(false);
   const [sourceKind, setSourceKind] = useState<string | null>(null);
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
@@ -993,6 +997,17 @@ export default function App() {
     setQuery("");
   }
 
+  function openFromIndicators(employeeId: string, nome: string, atendimentoId?: string) {
+    setView("consulta");
+    setMessage(null);
+    setQuery(atendimentoId ?? "");
+    void openFuncionario({ id: employeeId, nome, empresas_count: 0, sem_consultor: false });
+  }
+
+  function filterGroupFromIndicators(groupId: string) {
+    void onGroupsChange([groupId]);
+  }
+
   async function clearAllFilters() {
     // Restaura padrão local — sem sync SGT e sem limpar dados em memória.
     setError(null);
@@ -1107,9 +1122,34 @@ export default function App() {
             </p>
           ) : null}
         </div>
+        <nav className="view-nav" aria-label="Áreas do sistema">
+          <button
+            type="button"
+            className={view === "consulta" ? "active" : ""}
+            aria-current={view === "consulta" ? "page" : undefined}
+            onClick={() => setView("consulta")}
+          >
+            Consultores
+          </button>
+          <button
+            type="button"
+            className={view === "indicadores" ? "active" : ""}
+            aria-current={view === "indicadores" ? "page" : undefined}
+            onClick={() => setView("indicadores")}
+          >
+            Indicadores
+          </button>
+        </nav>
       </header>
 
       <main className="main">
+        {view === "indicadores" ? (
+          <div className="screen-head">
+            <div className="screen-titles">
+              <h1>Indicadores gerenciais</h1>
+            </div>
+          </div>
+        ) : (
         <div className="screen-head">
           {screen === "empresas" ? (
             <button type="button" className="btn-back" onClick={goBack}>
@@ -1138,10 +1178,11 @@ export default function App() {
             ) : null}
           </div>
         </div>
+        )}
 
         {message ? <div className="banner ok">{message}</div> : null}
         {error ? <div className="banner err">{error}</div> : null}
-        {busy ? <div className="banner info">Carregando…</div> : null}
+        {busy && view === "consulta" ? <div className="banner info">Carregando…</div> : null}
 
         {loaded && groups.length > 0 ? (
           <div className="filter-bar">
@@ -1167,6 +1208,7 @@ export default function App() {
                   showProjectGroupLabels
                 />
               ) : null}
+              {view === "consulta" ? (
               <EmployeeFilter
                 key={`employee-${filterUiKey}`}
                 employees={employeeCatalog}
@@ -1174,7 +1216,10 @@ export default function App() {
                 onChange={(employee) => void onSelectEmployee(employee)}
                 disabled={!loaded}
               />
+              ) : null}
             </div>
+            {view === "consulta" ? (
+            <>
             <div className="name-search-row">
               <input
                 className="search name-search-input"
@@ -1288,10 +1333,24 @@ export default function App() {
                 ))}
               </div>
             ) : null}
+            </>
+            ) : null}
           </div>
         ) : null}
 
-        {screen === "funcionarios" ? (
+        {view === "indicadores" ? (
+          <Suspense fallback={<div className="banner info">Carregando indicadores…</div>}>
+            <Indicators
+              groupIds={selectedGroupIds}
+              productIds={scopedProductIds}
+              onFilterGroup={filterGroupFromIndicators}
+              onFilterProject={selectProjectChip}
+              onOpenEmployee={openFromIndicators}
+            />
+          </Suspense>
+        ) : null}
+
+        {view === "consulta" && screen === "funcionarios" ? (
           <section className="panel plain">
             {!loaded ? (
               <div className="empty">
@@ -1414,7 +1473,7 @@ export default function App() {
           </section>
         ) : null}
 
-        {screen === "empresas" ? (
+        {view === "consulta" && screen === "empresas" ? (
           <section className="panel plain">
             <div className="toolbar">
               <p className="count">

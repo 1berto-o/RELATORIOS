@@ -17,6 +17,7 @@ contados como "sem horas" e tornam o status parcial/indisponível.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, Iterable
 
 from app.services.producao_hours import ProductionLaunch
@@ -86,6 +87,20 @@ class AttendanceHours:
         return combined
 
 
+@dataclass
+class DateHours:
+    """Horas de uma data de apropriação (SP) por papel; sem funcionário mapeado = participante."""
+
+    horas_responsavel: float = 0.0
+    horas_participante: float = 0.0
+    lancamentos: int = 0
+    atendimentos: set[str] = field(default_factory=set)
+
+    @property
+    def horas(self) -> float:
+        return self.horas_responsavel + self.horas_participante
+
+
 def attendance_responsible_employees(state: AppState) -> dict[str, str | None]:
     """atendimento_id → funcionário responsável estimado (None = sem consultor)."""
     out: dict[str, str | None] = {}
@@ -107,20 +122,76 @@ def unique_launches(launches: Iterable[ProductionLaunch]) -> Iterable[Production
 
 
 class HoursLedger:
-    """Agregação única dos lançamentos de um escopo de atendimentos."""
+    """Agregação única dos lançamentos de um escopo de atendimentos.
 
-    def __init__(self, state: AppState, *, atendimento_ids: set[str] | None) -> None:
+    `periodo` (datas de apropriação em America/Sao_Paulo, inclusivas) restringe os
+    lançamentos; com período definido, lançamentos sem data de apropriação ficam de fora.
+    `track_dates` acumula, na mesma passagem, as horas por data (geral e por funcionário).
+    """
+
+    def __init__(
+        self,
+        state: AppState,
+        *,
+        atendimento_ids: set[str] | None,
+        periodo: tuple[date | None, date | None] | None = None,
+        track_dates: bool = False,
+    ) -> None:
         self.state = state
         self.scope = atendimento_ids
+        inicio, fim = periodo or (None, None)
+        self._inicio = inicio.isoformat() if inicio else None
+        self._fim = fim.isoformat() if fim else None
         self.responsible = attendance_responsible_employees(state)
         self.colab_to_employee = dict(state.colab_id_to_employee_id)
         self.by_employee: dict[str, EmployeeHours] = {}
         self.by_attendance: dict[str, AttendanceHours] = {}
         self.unmapped = HoursBucket()
+        self.track_dates = track_dates
+        self.by_date: dict[str, DateHours] = {}
+        self.by_employee_date: dict[str, dict[str, DateHours]] = {}
+        self.sem_data = 0
         for launch in unique_launches(state.production_launches):
-            if atendimento_ids is not None and launch.atendimento_id not in atendimento_ids:
+            if self.included(launch):
+                self._add(launch)
+
+    def included(self, launch: ProductionLaunch) -> bool:
+        if self.scope is not None and launch.atendimento_id not in self.scope:
+            return False
+        if self._inicio is None and self._fim is None:
+            return True
+        day = launch.apropriacao_date
+        if not day:
+            return False
+        if self._inicio is not None and day < self._inicio:
+            return False
+        return self._fim is None or day <= self._fim
+
+    def classify(self, launch: ProductionLaunch) -> tuple[str | None, str]:
+        """(funcionário, papel) do lançamento; sem funcionário mapeado conta como participante."""
+        employee = self.colab_to_employee.get(launch.colaborador_id)
+        owner = self.responsible.get(launch.atendimento_id)
+        if employee and owner is not None and owner == employee:
+            return employee, ROLE_RESPONSAVEL
+        return employee, ROLE_PARTICIPANTE
+
+    def _add_date(self, launch: ProductionLaunch, employee: str | None, role: str) -> None:
+        day = launch.apropriacao_date
+        if not day:
+            self.sem_data += 1
+            return
+        targets = [self.by_date.setdefault(day, DateHours())]
+        if employee:
+            targets.append(self.by_employee_date.setdefault(employee, {}).setdefault(day, DateHours()))
+        for bucket in targets:
+            bucket.lancamentos += 1
+            bucket.atendimentos.add(launch.atendimento_id)
+            if launch.hours is None:
                 continue
-            self._add(launch)
+            if role == ROLE_RESPONSAVEL:
+                bucket.horas_responsavel += launch.hours
+            else:
+                bucket.horas_participante += launch.hours
 
     def _add(self, launch: ProductionLaunch) -> None:
         owner = self.responsible.get(launch.atendimento_id)
@@ -130,14 +201,16 @@ class HoursLedger:
             self.by_attendance[launch.atendimento_id] = att
         att.por_colaborador.setdefault(launch.colaborador_id, HoursBucket()).add(launch)
 
-        employee = self.colab_to_employee.get(launch.colaborador_id)
+        employee, role = self.classify(launch)
+        if self.track_dates:
+            self._add_date(launch, employee, role)
         if not employee:
             # Não esperado após o mapeamento completo; mantido visível para auditoria.
             self.unmapped.add(launch)
             att.participantes.add(launch)
             return
         hours = self.by_employee.setdefault(employee, EmployeeHours())
-        if owner is not None and owner == employee:
+        if role == ROLE_RESPONSAVEL:
             hours.responsavel.add(launch)
             att.responsavel.add(launch)
         else:

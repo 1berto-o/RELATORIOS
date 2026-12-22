@@ -158,6 +158,7 @@ Alternativa: blueprint `render.yaml` na raiz.
    `banco_configurado=true`, `banco_ok=true` (campos em `docs/PERSISTENCIA_E_BACKUP.md`, seção 3).
 3. `GET /api/meta` → `features.funcionarios_cards` e `funcionarios_catalogo` em `true`.
 4. `GET /api/funcionarios/cards` e `/api/funcionarios/catalogo` → **200** (não 404).
+5. `GET /api/indicadores` → **200**; `features.indicadores_gerenciais=true` em `/api/meta`.
 
 Com `DATABASE_URL` configurado, o snapshot ativo é recarregado do PostgreSQL após cada
 reinício; não é necessário sincronizar de novo. A sincronização é feita com
