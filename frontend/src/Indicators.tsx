@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
-  ComposedChart,
-  Legend,
+  LabelList,
   Line,
+  LineChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -16,27 +16,35 @@ import {
 import {
   fetchIndicadores,
   fetchIndicadoresFuncionario,
+  fetchStatus,
   type IndAgg,
   type IndAtendimento,
   type IndEvolucao,
+  type IndEvolucaoPonto,
   type IndFiltro,
   type IndFuncionario,
   type IndFuncionarioDetalhe,
   type IndicadoresResp,
   type IndMeta,
   type IndPrazo,
+  type StatusResp,
 } from "./api";
 import { todaySaoPauloIso } from "./countdown";
 
 const COLOR = {
-  resp: "#0b5f7a",
+  hours: "#0b5f7a",
   part: "#8fbdd0",
   ok: "#2f8a5b",
   warn: "#c9a227",
   late: "#b04040",
   neutral: "#b7c4cd",
   line: "#14212b",
+  grid: "#dbe5eb",
+  axis: "#5b6b77",
 };
+
+const AXIS_TICK = { fontSize: 11, fill: COLOR.axis };
+const CURSOR = { fill: "rgba(11, 95, 122, 0.06)" };
 
 type Tab = "geral" | "setores" | "funcionarios";
 type Preset = "30d" | "90d" | "12m" | "ano" | "tudo" | "custom";
@@ -51,6 +59,12 @@ const PRESETS: Array<{ id: Preset; label: string }> = [
 ];
 
 const GRANULARIDADE: Record<string, string> = { dia: "por dia", semana: "por semana", mes: "por mês" };
+const UNIDADE: Record<string, string> = { dia: "dia", semana: "semana", mes: "mês" };
+const ULTIMO_COMPLETO: Record<string, string> = {
+  dia: "Último dia completo",
+  semana: "Última semana completa",
+  mes: "Último mês completo",
+};
 
 function shiftIso(iso: string, days: number): string {
   const d = new Date(`${iso}T00:00:00Z`);
@@ -86,21 +100,174 @@ function fmtPct(value: number | null | undefined): string {
   return value == null ? "—" : `${fmtNum(value)}%`;
 }
 
+function fmtAxis(value: number): string {
+  return Math.abs(value) >= 1000 ? `${fmtNum(value / 1000, 1)} mil` : fmtNum(value, 0);
+}
+
 function fmtDate(iso: string | null | undefined): string {
   if (!iso) return "—";
   const [y, m, d] = iso.slice(0, 10).split("-");
   return `${d}/${m}/${y}`;
 }
 
-function shortName(nome: string, max = 22): string {
-  return nome.length > max ? `${nome.slice(0, max - 1)}…` : nome;
+function fmtDateTime(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
-function tooltipHoras(value: unknown): string {
-  return `${fmtNum(Number(value))} h`;
+function fmtWeekday(iso: string): string {
+  return new Date(`${iso.slice(0, 10)}T12:00:00Z`).toLocaleDateString("pt-BR", { weekday: "long", timeZone: "UTC" });
 }
 
-function Kpi({ label, value, detail, tone }: { label: string; value: string; detail?: string; tone?: "ok" | "warn" | "late" }) {
+function periodTitle(gran: IndEvolucao["granularidade"], iso: string): string {
+  if (gran === "semana") return `Semana iniciada em ${fmtDate(iso)}`;
+  if (gran === "mes") {
+    const label = new Date(`${iso.slice(0, 10)}T12:00:00Z`).toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  }
+  return `${fmtDate(iso)} · ${fmtWeekday(iso)}`;
+}
+
+const PARTICULAS = new Set(["DE", "DA", "DO", "DAS", "DOS", "E"]);
+
+/** Nome de pessoa em uma linha: abrevia nomes do meio antes de truncar. */
+function shortPerson(nome: string, max = 22): string {
+  const clean = nome.trim().replace(/\s+/g, " ");
+  if (clean.length <= max) return clean;
+  const parts = clean.split(" ");
+  if (parts.length > 2) {
+    const first = parts[0];
+    const last = parts[parts.length - 1];
+    const middle = parts
+      .slice(1, -1)
+      .filter((p) => !PARTICULAS.has(p.toUpperCase()))
+      .map((p) => `${p.charAt(0)}.`);
+    for (const option of [[first, ...middle, last].join(" "), `${first} ${last}`, `${first} ${last.charAt(0)}.`]) {
+      if (option.length <= max) return option;
+    }
+  }
+  return `${clean.slice(0, max - 1)}…`;
+}
+
+/** Marcas de eixo regulares (passos 1, 2, 2,5 ou 5 × 10ⁿ) com no máximo `maxIntervals` intervalos. */
+function niceTicks(max: number, maxIntervals = 5, integer = true): number[] {
+  const top = max > 0 ? max : 1;
+  let mag = 10 ** Math.floor(Math.log10(top / maxIntervals));
+  for (let guard = 0; guard < 12; guard += 1) {
+    for (const f of [1, 2, 2.5, 5]) {
+      const step = f * mag;
+      if (integer && !Number.isInteger(step)) continue;
+      const n = Math.ceil(top / step - 1e-9);
+      if (n <= maxIntervals) return Array.from({ length: n + 1 }, (_, i) => Number((i * step).toFixed(6)));
+    }
+    mag *= 10;
+  }
+  return [0, top];
+}
+
+function axisScale(max: number, maxIntervals = 5): { domain: [number, number]; ticks: number[] } {
+  const ticks = niceTicks(max, maxIntervals);
+  return { domain: [0, ticks[ticks.length - 1]], ticks };
+}
+
+/** Quebra por palavras em até `maxLines` linhas; o excedente vira reticências. */
+function wrapLabel(text: string, perLine: number, maxLines = 2): string[] {
+  const lines: string[] = [];
+  let current = "";
+  for (const word of text.trim().split(/\s+/)) {
+    const next = current ? `${current} ${word}` : word;
+    if (next.length <= perLine) {
+      current = next;
+      continue;
+    }
+    if (current) lines.push(current);
+    current = word;
+  }
+  if (current) lines.push(current);
+  const kept = lines.slice(0, maxLines).map((l) => (l.length > perLine ? `${l.slice(0, perLine - 1)}…` : l));
+  if (lines.length > maxLines) {
+    const last = kept[maxLines - 1];
+    kept[maxLines - 1] = last.length >= perLine ? `${last.slice(0, perLine - 1)}…` : `${last}…`;
+  }
+  return kept;
+}
+
+function CategoryTick({
+  x,
+  y,
+  payload,
+  perLine,
+}: {
+  x?: number | string;
+  y?: number | string;
+  payload?: { value?: unknown };
+  perLine: number;
+}) {
+  const full = String(payload?.value ?? "");
+  const lines = wrapLabel(full, perLine);
+  return (
+    <g transform={`translate(${Number(x ?? 0)},${Number(y ?? 0)})`}>
+      <title>{full}</title>
+      <text x={-6} y={0} textAnchor="end" fontSize={AXIS_TICK.fontSize} fill={AXIS_TICK.fill}>
+        {lines.map((line, i) => (
+          <tspan key={`${i}-${line}`} x={-6} dy={i === 0 ? `${0.35 - (lines.length - 1) * 0.55}em` : "1.1em"}>
+            {line}
+          </tspan>
+        ))}
+      </text>
+    </g>
+  );
+}
+
+function plural(n: number, singular: string, pluralForm: string): string {
+  return `${fmtNum(n, 0)} ${n === 1 ? singular : pluralForm}`;
+}
+
+function pctOf(part: number, total: number): string {
+  return total > 0 ? fmtPct((part / total) * 100) : "—";
+}
+
+function useNarrow(query = "(max-width: 767px)"): boolean {
+  const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const onChange = () => setNarrow(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [query]);
+  return narrow;
+}
+
+function TipBox({ title, rows, foot }: { title: ReactNode; rows: Array<[string, ReactNode, string?]>; foot?: ReactNode }) {
+  return (
+    <div className="ind-tip">
+      <strong className="ind-tip-title">{title}</strong>
+      <dl>
+        {rows.map(([label, value, color]) => (
+          <div key={label}>
+            <dt>
+              {color ? <i style={{ background: color }} /> : null}
+              {label}
+            </dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {foot ? <p className="ind-tip-foot">{foot}</p> : null}
+    </div>
+  );
+}
+
+function Kpi({ label, value, detail, tone }: { label: string; value: string; detail?: ReactNode; tone?: "ok" | "warn" | "late" }) {
   return (
     <div className={`ind-kpi${tone ? ` tone-${tone}` : ""}`}>
       <span className="ind-kpi-label">{label}</span>
@@ -120,20 +287,26 @@ function DistBar({ segments, compact = false }: { segments: Segment[]; compact?:
       <div className="ind-dist-bar" role="img" aria-label={segments.map((s) => `${s.label}: ${s.value}`).join(", ")}>
         {segments
           .filter((s) => s.value > 0)
-          .map((s) => (
-            <span
-              key={s.key}
-              style={{ width: `${(s.value / total) * 100}%`, background: s.color }}
-              title={`${s.label}: ${s.value}`}
-            />
-          ))}
+          .map((s) => {
+            const share = s.value / total;
+            return (
+              <span
+                key={s.key}
+                style={{ width: `${share * 100}%`, background: s.color }}
+                title={`${s.label}: ${s.value} (${pctOf(s.value, total)})`}
+              >
+                {!compact && share >= 0.08 ? s.value : null}
+              </span>
+            );
+          })}
       </div>
       {!compact ? (
         <ul className="ind-legend">
           {segments.map((s) => (
-            <li key={s.key}>
+            <li key={s.key} className={s.value === 0 ? "is-zero" : undefined}>
               <i style={{ background: s.color }} />
-              {s.label}: <strong>{s.value}</strong>
+              <span>{s.label}</span>
+              <strong>{s.value}</strong>
             </li>
           ))}
         </ul>
@@ -165,7 +338,7 @@ function metaSegments(m: IndMeta): Segment[] {
   ];
 }
 
-function Panel({ title, note, children, actions }: { title: string; note?: string; children: ReactNode; actions?: ReactNode }) {
+function Panel({ title, note, children, actions }: { title: string; note?: ReactNode; children: ReactNode; actions?: ReactNode }) {
   return (
     <section className="ind-panel">
       <header className="ind-panel-head">
@@ -180,43 +353,228 @@ function Panel({ title, note, children, actions }: { title: string; note?: strin
   );
 }
 
-function EvolutionChart({ evolucao, hoursAvailable }: { evolucao: IndEvolucao; hoursAvailable: boolean }) {
-  if (!hoursAvailable) return <p className="ind-muted">Horas apropriadas indisponíveis nesta fonte de dados.</p>;
-  if (evolucao.serie.length === 0) return <p className="ind-muted">Sem apropriações no período selecionado.</p>;
-  const partial = evolucao.serie.filter((p) => p.parcial).map((p) => p.rotulo);
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+  small = false,
+}: {
+  value: T;
+  options: Array<[T, string]>;
+  onChange: (value: T) => void;
+  label: string;
+  small?: boolean;
+}) {
   return (
-    <>
-    <div className="ind-chart">
-      <ResponsiveContainer width="100%" height="100%">
-        <ComposedChart data={evolucao.serie} margin={{ top: 8, right: 8, bottom: 0, left: -8 }}>
-          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#dbe5eb" />
-          <XAxis dataKey="rotulo" tick={{ fontSize: 11 }} minTickGap={12} />
-          <YAxis yAxisId="h" tick={{ fontSize: 11 }} width={44} />
-          <YAxis yAxisId="a" orientation="right" tick={{ fontSize: 11 }} width={32} allowDecimals={false} />
-          <Tooltip
-            formatter={(value, name) =>
-              name === "Atendimentos com apropriação" ? [fmtNum(Number(value), 0), name] : [tooltipHoras(value), name]
-            }
-          />
-          <Legend wrapperStyle={{ fontSize: 12 }} />
-          <Bar yAxisId="h" dataKey="horas_responsavel" name="Horas como responsável" stackId="h" fill={COLOR.resp} />
-          <Bar yAxisId="h" dataKey="horas_participante" name="Horas como participante" stackId="h" fill={COLOR.part} />
-          <Line
-            yAxisId="a"
-            type="monotone"
-            dataKey="atendimentos_com_apropriacao"
-            name="Atendimentos com apropriação"
-            stroke={COLOR.line}
-            strokeWidth={1.5}
-            dot={false}
-          />
-        </ComposedChart>
-      </ResponsiveContainer>
+    <div className={`ind-segmented${small ? " small" : ""}`} role="tablist" aria-label={label}>
+      {options.map(([id, text]) => (
+        <button key={id} type="button" role="tab" aria-selected={value === id} className={value === id ? "active" : ""} onClick={() => onChange(id)}>
+          {text}
+        </button>
+      ))}
     </div>
-    {partial.length > 0 ? (
-      <p className="ind-note">Período incompleto pelo recorte selecionado: {partial.join(", ")}.</p>
-    ) : null}
-    </>
+  );
+}
+
+// ------------------------------------------------------------------- evolução
+
+type Trend = {
+  media: number | null;
+  pico: IndEvolucaoPonto | null;
+  ultimo: IndEvolucaoPonto | null;
+  variacao: number | null;
+};
+
+function trendStats(serie: IndEvolucaoPonto[]): Trend {
+  const complete = serie.filter((p) => !p.parcial);
+  const media = complete.length >= 3 ? complete.reduce((s, p) => s + p.horas, 0) / complete.length : null;
+  const pico = serie.reduce<IndEvolucaoPonto | null>((best, p) => (p.horas > (best?.horas ?? 0) ? p : best), null);
+  const ultimo = complete.length >= 2 ? complete[complete.length - 1] : null;
+  const anterior = complete.length >= 2 ? complete[complete.length - 2] : null;
+  const variacao = ultimo && anterior && anterior.horas > 0 ? ((ultimo.horas - anterior.horas) / anterior.horas) * 100 : null;
+  return { media, pico, ultimo, variacao };
+}
+
+function EvolutionChart({
+  evolucao,
+  hoursAvailable,
+  split = false,
+  syncId,
+}: {
+  evolucao: IndEvolucao;
+  hoursAvailable: boolean;
+  split?: boolean;
+  syncId: string;
+}) {
+  if (!hoursAvailable) return <p className="ind-muted">Horas apropriadas indisponíveis nesta fonte de dados.</p>;
+  const serie = evolucao.serie;
+  const total = serie.reduce((s, p) => s + p.horas, 0);
+  if (serie.length === 0 || total === 0) return <p className="ind-empty-inline">Sem apropriações no período selecionado.</p>;
+  const unidade = UNIDADE[evolucao.granularidade ?? ""] ?? "período";
+  const trend = trendStats(serie);
+  const partial = serie.filter((p) => p.parcial).map((p) => p.rotulo);
+  const fewPoints = serie.length < 3;
+  const yHoras = axisScale(Math.max(...serie.map((p) => p.horas)));
+  const yAtend = axisScale(Math.max(...serie.map((p) => p.atendimentos_com_apropriacao)), 3);
+  // Períodos incompletos ficam fora da linha contínua (tracejado), para não parecerem queda.
+  const linha = serie.map((p, i) => ({
+    ...p,
+    atend_completo: p.parcial ? null : p.atendimentos_com_apropriacao,
+    atend_parcial: p.parcial || serie[i - 1]?.parcial || serie[i + 1]?.parcial ? p.atendimentos_com_apropriacao : null,
+  }));
+  const showDots = serie.length <= 16;
+  const partialDot = (props: { cx?: number; cy?: number; index?: number; payload?: IndEvolucaoPonto }) =>
+    props.payload?.parcial && props.cx != null && props.cy != null ? (
+      <circle key={`pd-${props.index}`} cx={props.cx} cy={props.cy} r={2.6} fill="#fff" stroke={COLOR.line} strokeWidth={1.2} />
+    ) : (
+      <g key={`pd-${props.index}`} />
+    );
+
+  return (
+    <div className="ind-evolution">
+      {!fewPoints ? (
+        <ul className="ind-trend">
+          {trend.media != null ? (
+            <li>
+              <span>Média por {unidade}</span>
+              <strong>{fmtNum(trend.media)} h</strong>
+            </li>
+          ) : null}
+          {trend.pico ? (
+            <li>
+              <span>Maior volume</span>
+              <strong>
+                {fmtNum(trend.pico.horas)} h <small>({trend.pico.rotulo})</small>
+              </strong>
+            </li>
+          ) : null}
+          {trend.ultimo ? (
+            <li>
+              <span>{ULTIMO_COMPLETO[evolucao.granularidade ?? ""] ?? "Último período completo"}</span>
+              <strong>
+                {fmtNum(trend.ultimo.horas)} h{" "}
+                {trend.variacao != null ? (
+                  <small className={trend.variacao >= 0 ? "up" : "down"}>
+                    {trend.variacao >= 0 ? "+" : "−"}
+                    {fmtNum(Math.abs(trend.variacao), 0)}% vs anterior
+                  </small>
+                ) : null}
+              </strong>
+            </li>
+          ) : null}
+        </ul>
+      ) : null}
+
+      <div className="ind-chart">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={serie} syncId={syncId} margin={{ top: 12, right: 8, bottom: 0, left: -6 }} barCategoryGap="18%">
+            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={COLOR.grid} />
+            <XAxis dataKey="rotulo" hide />
+            <YAxis tick={AXIS_TICK} width={48} tickFormatter={fmtAxis} axisLine={false} tickLine={false} domain={yHoras.domain} ticks={yHoras.ticks} />
+            <Tooltip
+              cursor={CURSOR}
+              content={({ active, payload }) => {
+                const p = active ? (payload?.[0]?.payload as IndEvolucaoPonto | undefined) : undefined;
+                if (!p) return null;
+                const rows: Array<[string, ReactNode, string?]> = [["Horas apropriadas", `${fmtNum(p.horas)} h`, COLOR.hours]];
+                if (split) {
+                  rows.push(["Como responsável", `${fmtNum(p.horas_responsavel)} h`]);
+                  rows.push(["Como participante", `${fmtNum(p.horas_participante)} h`, COLOR.part]);
+                }
+                rows.push(["Lançamentos", fmtNum(p.lancamentos, 0)]);
+                rows.push(["Atendimentos com apropriação", fmtNum(p.atendimentos_com_apropriacao, 0)]);
+                return (
+                  <TipBox
+                    title={periodTitle(evolucao.granularidade, p.periodo)}
+                    rows={rows}
+                    foot={p.parcial ? "Período incompleto pelo recorte selecionado." : undefined}
+                  />
+                );
+              }}
+            />
+            {trend.media != null ? (
+              <ReferenceLine
+                y={trend.media}
+                stroke={COLOR.line}
+                strokeDasharray="4 4"
+                strokeOpacity={0.55}
+                label={{ value: "média", position: "insideTopRight", fontSize: 10, fill: COLOR.axis }}
+              />
+            ) : null}
+            {split ? (
+              <>
+                <Bar dataKey="horas_responsavel" name="Como responsável" stackId="h" fill={COLOR.hours} maxBarSize={48}>
+                  {serie.map((p) => (
+                    <Cell key={p.periodo} fillOpacity={p.parcial ? 0.45 : 1} />
+                  ))}
+                </Bar>
+                <Bar dataKey="horas_participante" name="Como participante" stackId="h" fill={COLOR.part} maxBarSize={48} radius={[3, 3, 0, 0]}>
+                  {serie.map((p) => (
+                    <Cell key={p.periodo} fillOpacity={p.parcial ? 0.45 : 1} />
+                  ))}
+                </Bar>
+              </>
+            ) : (
+              <Bar dataKey="horas" name="Horas apropriadas" fill={COLOR.hours} maxBarSize={48} radius={[3, 3, 0, 0]}>
+                {serie.map((p) => (
+                  <Cell key={p.periodo} fillOpacity={p.parcial ? 0.45 : 1} />
+                ))}
+              </Bar>
+            )}
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+      <p className="ind-mini-label">Atendimentos com apropriação</p>
+      <div className="ind-chart-mini">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={linha} syncId={syncId} margin={{ top: 6, right: 8, bottom: 0, left: -6 }}>
+            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={COLOR.grid} />
+            <XAxis dataKey="rotulo" tick={AXIS_TICK} minTickGap={14} tickLine={false} />
+            <YAxis tick={AXIS_TICK} width={48} axisLine={false} tickLine={false} domain={yAtend.domain} ticks={yAtend.ticks} interval={0} />
+            <Tooltip cursor={{ stroke: COLOR.grid }} content={() => null} />
+            <Line
+              type="linear"
+              dataKey="atend_parcial"
+              stroke={COLOR.line}
+              strokeOpacity={0.5}
+              strokeWidth={1.4}
+              strokeDasharray="3 3"
+              dot={showDots ? partialDot : false}
+              activeDot={false}
+              isAnimationActive={false}
+            />
+            <Line
+              type="linear"
+              dataKey="atend_completo"
+              stroke={COLOR.line}
+              strokeWidth={1.6}
+              dot={showDots ? { r: 2 } : false}
+              isAnimationActive={false}
+            />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="ind-chart-legend">
+        <span>
+          <i style={{ background: COLOR.hours }} />
+          {split ? "Como responsável" : `Horas apropriadas ${GRANULARIDADE[evolucao.granularidade ?? ""] ?? ""}`}
+        </span>
+        {split ? (
+          <span>
+            <i style={{ background: COLOR.part }} />
+            Como participante
+          </span>
+        ) : null}
+        {partial.length > 0 ? (
+          <span>
+            <i style={{ background: COLOR.hours, opacity: 0.45 }} />
+            Período incompleto ({partial.join(", ")})
+          </span>
+        ) : null}
+      </div>
+      {fewPoints ? <p className="ind-note">Poucos períodos no recorte para avaliar tendência.</p> : null}
+    </div>
   );
 }
 
@@ -229,13 +587,13 @@ function AttendanceList({
   kind: "prazo" | "meta";
   onOpen: (row: IndAtendimento) => void;
 }) {
-  if (rows.length === 0) return <p className="ind-muted">Nenhum atendimento nesta situação.</p>;
+  if (rows.length === 0) return <p className="ind-empty-inline">Nenhum atendimento nesta situação.</p>;
   return (
     <ul className="ind-list">
       {rows.map((row) => (
         <li key={row.atendimento_id}>
           <button type="button" className="ind-link" onClick={() => onOpen(row)} disabled={!row.responsavel_id}>
-            <span className="ind-list-main">
+            <span className="ind-list-main" title={row.empresa}>
               <strong>{row.empresa}</strong>
               <span className="ind-muted">
                 Atendimento {row.atendimento_id} · {row.produto_nome ?? "Projeto não identificado"}
@@ -245,7 +603,7 @@ function AttendanceList({
             {kind === "prazo" ? (
               <span className="badge badge-late">{Math.abs(row.dias_restantes ?? 0)} dias de atraso</span>
             ) : (
-              <span className="badge badge-late">
+              <span className="badge badge-late" title={row.percentual_consumido != null ? `${fmtPct(row.percentual_consumido)} da meta` : undefined}>
                 {fmtNum(row.horas_consumidas)} / {fmtNum(row.horas_previstas, 0)} h
               </span>
             )}
@@ -254,6 +612,16 @@ function AttendanceList({
       ))}
     </ul>
   );
+}
+
+function shownOf(shown: number, total: number, label: string): string {
+  return total > shown ? `${shown} de ${total} · ${label}` : label;
+}
+
+function coverageNote(disp: IndicadoresResp["disponibilidade"]): string | null {
+  const since = disp.carga_diaria_desde;
+  if (!since) return null;
+  return `Dados de carga diária disponíveis a partir de ${fmtDate(since)}.`;
 }
 
 // ------------------------------------------------------------------ visão geral
@@ -269,48 +637,46 @@ function Overview({
 }) {
   const g = data.geral;
   const hours = data.disponibilidade.horas;
+  const coverage = coverageNote(data.disponibilidade);
   return (
     <>
       <div className="ind-kpis">
         <Kpi
           label="Horas apropriadas no período"
           value={fmtHoras(g.horas_periodo)}
-          detail={
-            hours
-              ? `Responsável ${fmtNum(g.horas_responsavel)} h · participante ${fmtNum(g.horas_participante)} h`
-              : undefined
-          }
+          detail={hours ? `${plural(g.lancamentos, "lançamento", "lançamentos")} · ${plural(g.funcionarios, "funcionário", "funcionários")}` : undefined}
         />
         <Kpi
           label="Atendimentos em execução"
           value={fmtNum(g.atendimentos, 0)}
-          detail={`${g.empresas} empresas · ${g.sem_consultor} sem consultor identificado`}
+          detail={`${plural(g.empresas, "empresa", "empresas")} · ${g.sem_consultor} sem consultor identificado`}
         />
         <Kpi
           label="Dentro do prazo"
           value={fmtPct(g.prazo.pct_dentro_prazo)}
-          detail={`${g.prazo.atrasado} atrasados · ${g.prazo.proximo} próximos do vencimento`}
+          detail={`${plural(g.prazo.atrasado, "atrasado", "atrasados")} · ${plural(g.prazo.proximo, "próximo", "próximos")} do vencimento`}
           tone={g.prazo.atrasado > 0 ? "late" : "ok"}
         />
         <Kpi
           label="Dentro da meta de horas"
           value={hours ? fmtPct(g.meta.pct_dentro_meta) : "Indisponível"}
-          detail={hours ? `${g.meta.excedido} excederam · base ${g.meta.avaliaveis} com apropriação` : undefined}
+          detail={hours ? `${plural(g.meta.excedido, "excedeu", "excederam")} · base ${g.meta.avaliaveis} com apropriação` : undefined}
           tone={g.meta.excedido > 0 ? "warn" : undefined}
         />
         <Kpi
           label="Dias com carga acima de 10 h"
           value={hours ? fmtNum(g.dias_excesso, 0) : "Indisponível"}
-          detail={hours ? `${g.dias_atencao} dias entre 8 h e 10 h (atenção)` : undefined}
+          detail={
+            hours
+              ? `${plural(g.dias_atencao, "dia", "dias")} entre 8 h e 10 h${data.disponibilidade.carga_diaria_desde ? ` · desde ${fmtDate(data.disponibilidade.carga_diaria_desde)}` : ""}`
+              : undefined
+          }
           tone={g.dias_excesso > 0 ? "late" : undefined}
         />
       </div>
 
-      <Panel
-        title="Evolução das horas apropriadas"
-        note={data.evolucao.granularidade ? `Agrupado ${GRANULARIDADE[data.evolucao.granularidade]}` : undefined}
-      >
-        <EvolutionChart evolucao={data.evolucao} hoursAvailable={hours} />
+      <Panel title="Evolução das horas apropriadas" note="Volume de horas e de atendimentos com apropriação ao longo do período">
+        <EvolutionChart evolucao={data.evolucao} hoursAvailable={hours} syncId="ind-geral" />
       </Panel>
 
       <div className="ind-grid-2">
@@ -323,15 +689,24 @@ function Overview({
       </div>
 
       <div className="ind-grid-3">
-        <Panel title={`Atendimentos atrasados (${data.atencao.atrasados_total})`} note="Maiores atrasos">
+        <Panel
+          title={`Atendimentos atrasados (${data.atencao.atrasados_total})`}
+          note={shownOf(data.atencao.atrasados.length, data.atencao.atrasados_total, "maiores atrasos")}
+        >
           <AttendanceList rows={data.atencao.atrasados} kind="prazo" onOpen={onOpenAttendance} />
         </Panel>
-        <Panel title={`Metas de horas excedidas (${data.atencao.metas_excedidas_total})`} note="Maior consumo relativo">
+        <Panel
+          title={`Metas de horas excedidas (${data.atencao.metas_excedidas_total})`}
+          note={shownOf(data.atencao.metas_excedidas.length, data.atencao.metas_excedidas_total, "maior consumo relativo")}
+        >
           <AttendanceList rows={data.atencao.metas_excedidas} kind="meta" onOpen={onOpenAttendance} />
         </Panel>
-        <Panel title={`Dias com excesso de carga (${data.atencao.excesso_carga_total})`} note="Acima de 10 h no dia (todos os grupos)">
+        <Panel
+          title={`Dias com excesso de carga (${data.atencao.excesso_carga_total})`}
+          note={coverage ?? shownOf(data.atencao.excesso_carga.length, data.atencao.excesso_carga_total, "acima de 10 h no dia, todos os grupos")}
+        >
           {data.atencao.excesso_carga.length === 0 ? (
-            <p className="ind-muted">Nenhum dia acima de 10 h no período.</p>
+            <p className="ind-empty-inline">Nenhum dia acima de 10 h no período.</p>
           ) : (
             <ul className="ind-list">
               {data.atencao.excesso_carga.map((row) => (
@@ -356,6 +731,7 @@ function Overview({
 // --------------------------------------------------------------------- setores
 
 type SectorRow = IndAgg & { key: string; id: string | null; nome: string; papel?: string };
+type SectorSort = "atendimentos" | "horas" | "atraso" | "meta" | "excedidas";
 
 function sectorHighlights(all: SectorRow[]): Array<{ label: string; value: string }> {
   // Guarda-chuva agrega os subgrupos; não concorre com eles nos destaques.
@@ -376,6 +752,67 @@ function sectorHighlights(all: SectorRow[]): Array<{ label: string; value: strin
   return out;
 }
 
+function sortSectors(rows: SectorRow[], key: SectorSort): SectorRow[] {
+  const value = (r: SectorRow): number => {
+    switch (key) {
+      case "horas":
+        return r.horas_periodo ?? -1;
+      case "atraso":
+        return r.prazo.pct_atrasado ?? -1;
+      case "meta":
+        return r.meta.pct_dentro_meta == null ? Number.POSITIVE_INFINITY : -r.meta.pct_dentro_meta;
+      case "excedidas":
+        return r.meta.excedido;
+      default:
+        return r.atendimentos;
+    }
+  };
+  return [...rows].sort((a, b) => {
+    const diff = key === "meta" ? value(a) - value(b) : value(b) - value(a);
+    return diff || b.atendimentos - a.atendimentos || a.nome.localeCompare(b.nome, "pt-BR");
+  });
+}
+
+function SortTh({
+  id,
+  current,
+  onSort,
+  children,
+  title,
+}: {
+  id: SectorSort;
+  current: SectorSort;
+  onSort: (id: SectorSort) => void;
+  children: ReactNode;
+  title?: string;
+}) {
+  return (
+    <th className="num" aria-sort={current === id ? "descending" : undefined}>
+      <button type="button" className={`ind-sort${current === id ? " active" : ""}`} onClick={() => onSort(id)} title={title}>
+        {children}
+      </button>
+    </th>
+  );
+}
+
+type SectorChartRow = {
+  nomeCompleto: string;
+  rotuloComBase: string;
+  no_prazo: number;
+  proximo: number;
+  atrasado: number;
+  sem_prazo: number;
+  atendimentos: number;
+  pct_atrasado: number | null;
+  pct_dentro_prazo: number | null;
+  horas: number;
+  horas_rotulo: string;
+  participacao: number | null;
+  horas_acumuladas: number | null;
+  horas_previstas: number;
+  pct_meta: number | null;
+};
+
 function Sectors({
   data,
   onFilterGroup,
@@ -385,9 +822,14 @@ function Sectors({
   onFilterGroup: (id: string) => void;
   onFilterProject: (id: string) => void;
 }) {
-  const [level, setLevel] = useState<"grupos" | "projetos">("grupos");
+  const narrow = useNarrow();
+  const [levelChoice, setLevelChoice] = useState<"grupos" | "projetos" | null>(null);
+  const [mode, setMode] = useState<"quantidade" | "proporcao">("quantidade");
+  const [sortKey, setSortKey] = useState<SectorSort>("atendimentos");
   const [showAll, setShowAll] = useState(false);
   const hours = data.disponibilidade.horas;
+  // Com um único grupo no filtro, a comparação útil é entre os projetos dele.
+  const level = levelChoice ?? (data.grupos.length <= 1 ? "projetos" : "grupos");
   const rows: SectorRow[] = useMemo(
     () =>
       level === "grupos"
@@ -395,36 +837,67 @@ function Sectors({
         : data.projetos.map((r) => ({ ...r, key: r.id ?? "sem-projeto" })),
     [data, level]
   );
-  const sorted = useMemo(() => [...rows].sort((a, b) => b.atendimentos - a.atendimentos), [rows]);
-  const chartRows = showAll ? sorted : sorted.slice(0, 12);
-  const chartData = chartRows.map((r) => ({
-    nome: shortName(r.nome, 30),
-    nomeCompleto: r.nome,
-    no_prazo: r.prazo.no_prazo,
-    proximo: r.prazo.proximo,
-    atrasado: r.prazo.atrasado,
-    sem_prazo: r.prazo.sem_data + r.prazo.porte_pendente,
-    horas: r.horas_periodo ?? 0,
-  }));
-  const height = Math.max(160, chartRows.length * 34 + 48);
+  const byVolume = useMemo(() => sortSectors(rows, "atendimentos"), [rows]);
+  const tableRows = useMemo(() => sortSectors(rows, sortKey), [rows, sortKey]);
+  const limit = 12;
+  const chartRows = showAll ? byVolume : byVolume.slice(0, limit);
+  const totalHoras = data.geral.horas_periodo ?? 0;
+  const chartData: SectorChartRow[] = chartRows.map((r) => {
+    const horas = r.horas_periodo ?? 0;
+    const participacao = totalHoras > 0 ? (horas / totalHoras) * 100 : null;
+    return {
+      nomeCompleto: r.nome,
+      rotuloComBase: `${r.nome} (${r.atendimentos})`,
+      no_prazo: r.prazo.no_prazo,
+      proximo: r.prazo.proximo,
+      atrasado: r.prazo.atrasado,
+      sem_prazo: r.prazo.sem_data + r.prazo.porte_pendente,
+      atendimentos: r.atendimentos,
+      pct_atrasado: r.prazo.pct_atrasado,
+      pct_dentro_prazo: r.prazo.pct_dentro_prazo,
+      horas,
+      horas_rotulo: horas > 0 ? `${fmtNum(horas, 0)} h · ${fmtNum(participacao, 0)}%` : "0 h",
+      participacao,
+      horas_acumuladas: r.horas_acumuladas,
+      horas_previstas: r.horas_previstas,
+      pct_meta: r.meta.pct_dentro_meta,
+    };
+  });
+  const height = Math.max(150, chartRows.length * (narrow ? 32 : 34) + 40);
+  const yWidth = narrow ? 104 : 168;
+  const perLine = narrow ? 15 : 24;
+  const categoryTick = (props: { x?: number | string; y?: number | string; payload?: { value?: unknown } }) => (
+    <CategoryTick {...props} perLine={perLine} />
+  );
+  const xQtd = axisScale(Math.max(0, ...chartData.map((r) => r.no_prazo + r.proximo + r.atrasado + r.sem_prazo)), narrow ? 3 : 5);
+  const xHoras = axisScale(Math.max(0, ...chartData.map((r) => r.horas)), narrow ? 2 : 4);
   const highlights = sectorHighlights(rows);
+  const nivel = level === "grupos" ? "grupo" : "projeto";
 
   if (rows.length === 0) return <div className="empty">Nenhum atendimento no filtro selecionado.</div>;
 
+  const tooltipTitle = (p: SectorChartRow) => p.nomeCompleto;
+
   return (
     <>
-      <div className="ind-segmented" role="tablist" aria-label="Nível de análise">
-        <button type="button" role="tab" aria-selected={level === "grupos"} className={level === "grupos" ? "active" : ""} onClick={() => setLevel("grupos")}>
-          Grupos
-        </button>
-        <button type="button" role="tab" aria-selected={level === "projetos"} className={level === "projetos" ? "active" : ""} onClick={() => setLevel("projetos")}>
-          Projetos
-        </button>
+      <div className="ind-sector-bar">
+        <Segmented
+          label="Nível de análise"
+          value={level}
+          options={[
+            ["grupos", "Grupos"],
+            ["projetos", "Projetos"],
+          ]}
+          onChange={(v) => {
+            setLevelChoice(v);
+            setShowAll(false);
+          }}
+        />
+        {level === "grupos" && rows.length === 1 ? (
+          <p className="ind-note">Selecione mais grupos no filtro “Grupos” para comparar setores.</p>
+        ) : null}
       </div>
 
-      {level === "grupos" && rows.length === 1 ? (
-        <p className="ind-note">Selecione mais grupos no filtro “Grupos” para comparar setores, ou use o nível Projetos.</p>
-      ) : null}
       {highlights.length > 0 ? (
         <div className="ind-highlights">
           {highlights.map((h) => (
@@ -438,72 +911,180 @@ function Sectors({
 
       <div className="ind-grid-2">
         <Panel
-          title={`Atendimentos por ${level === "grupos" ? "grupo" : "projeto"} e situação de prazo`}
-          note={level === "grupos" ? "Grupos se sobrepõem (ex.: CPP abrange B+P e Construção); a soma das linhas pode superar o total." : undefined}
+          title={`Situação de prazo por ${nivel}`}
+          note={
+            mode === "proporcao"
+              ? "Proporção por linha · entre parênteses, o total de atendimentos"
+              : level === "grupos"
+                ? "Atendimentos · grupos se sobrepõem (ex.: CPP abrange B+P e Construção)"
+                : "Atendimentos · posição atual"
+          }
           actions={
-            sorted.length > 12 ? (
-              <button type="button" className="ind-btn" onClick={() => setShowAll((v) => !v)}>
-                {showAll ? "Mostrar 12 maiores" : `Mostrar todos (${sorted.length})`}
-              </button>
-            ) : undefined
+            <Segmented
+              small
+              label="Escala"
+              value={mode}
+              options={[
+                ["quantidade", "Quantidade"],
+                ["proporcao", "Proporção"],
+              ]}
+              onChange={setMode}
+            />
           }
         >
           <div style={{ height }}>
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} layout="vertical" margin={{ top: 4, right: 12, bottom: 0, left: 4 }}>
-                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#dbe5eb" />
-                <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} />
-                <YAxis type="category" dataKey="nome" width={150} tick={{ fontSize: 11 }} interval={0} />
-                <Tooltip labelFormatter={(_, p) => (p?.[0]?.payload as { nomeCompleto?: string })?.nomeCompleto ?? ""} />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="no_prazo" name="No prazo" stackId="p" fill={COLOR.ok} />
-                <Bar dataKey="proximo" name="Próximo do vencimento" stackId="p" fill={COLOR.warn} />
-                <Bar dataKey="atrasado" name="Atrasado" stackId="p" fill={COLOR.late} />
-                <Bar dataKey="sem_prazo" name="Sem prazo calculável" stackId="p" fill={COLOR.neutral} />
+              <BarChart
+                data={chartData}
+                layout="vertical"
+                stackOffset={mode === "proporcao" ? "expand" : undefined}
+                margin={{ top: 4, right: 12, bottom: 0, left: 0 }}
+                barCategoryGap="22%"
+              >
+                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={COLOR.grid} />
+                {mode === "proporcao" ? (
+                  <XAxis
+                    type="number"
+                    tick={AXIS_TICK}
+                    domain={[0, 1]}
+                    ticks={[0, 0.25, 0.5, 0.75, 1]}
+                    tickFormatter={(v: number) => `${Math.round(v * 100)}%`}
+                  />
+                ) : (
+                  <XAxis type="number" tick={AXIS_TICK} tickFormatter={fmtAxis} domain={xQtd.domain} ticks={xQtd.ticks} />
+                )}
+                <YAxis
+                  type="category"
+                  dataKey={mode === "proporcao" ? "rotuloComBase" : "nomeCompleto"}
+                  width={yWidth}
+                  tick={categoryTick}
+                  interval={0}
+                  tickLine={false}
+                />
+                <Tooltip
+                  cursor={CURSOR}
+                  content={({ active, payload }) => {
+                    const p = active ? (payload?.[0]?.payload as SectorChartRow | undefined) : undefined;
+                    if (!p) return null;
+                    return (
+                      <TipBox
+                        title={tooltipTitle(p)}
+                        rows={[
+                          ["No prazo", `${p.no_prazo} (${pctOf(p.no_prazo, p.atendimentos)})`, COLOR.ok],
+                          ["Próximo do vencimento", `${p.proximo} (${pctOf(p.proximo, p.atendimentos)})`, COLOR.warn],
+                          ["Atrasado", `${p.atrasado} (${pctOf(p.atrasado, p.atendimentos)})`, COLOR.late],
+                          ["Sem prazo calculável", `${p.sem_prazo}`, COLOR.neutral],
+                          ["Total de atendimentos", `${p.atendimentos}`],
+                        ]}
+                        foot={`Dentro do prazo: ${fmtPct(p.pct_dentro_prazo)} da base com prazo calculável.`}
+                      />
+                    );
+                  }}
+                />
+                <Bar dataKey="no_prazo" name="No prazo" stackId="p" fill={COLOR.ok} maxBarSize={22} />
+                <Bar dataKey="proximo" name="Próximo do vencimento" stackId="p" fill={COLOR.warn} maxBarSize={22} />
+                <Bar dataKey="atrasado" name="Atrasado" stackId="p" fill={COLOR.late} maxBarSize={22} />
+                <Bar dataKey="sem_prazo" name="Sem prazo calculável" stackId="p" fill={COLOR.neutral} maxBarSize={22} />
               </BarChart>
             </ResponsiveContainer>
           </div>
+          <div className="ind-chart-legend">
+            {prazoSegments(data.geral.prazo).map((s) => (
+              <span key={s.key}>
+                <i style={{ background: s.color }} />
+                {s.label}
+              </span>
+            ))}
+          </div>
         </Panel>
-        <Panel title="Horas apropriadas no período" note="Todas as horas lançadas nos atendimentos do recorte">
+        <Panel
+          title={`Concentração de horas por ${nivel}`}
+          note={
+            level === "grupos"
+              ? "Horas no período e participação no total do recorte · grupos se sobrepõem"
+              : "Horas no período e participação no total do recorte"
+          }
+        >
           {hours ? (
-            <div style={{ height }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} layout="vertical" margin={{ top: 4, right: 12, bottom: 0, left: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#dbe5eb" />
-                  <XAxis type="number" tick={{ fontSize: 11 }} />
-                  <YAxis type="category" dataKey="nome" width={150} tick={{ fontSize: 11 }} interval={0} />
-                  <Tooltip
-                    formatter={(value) => [tooltipHoras(value), "Horas"]}
-                    labelFormatter={(_, p) => (p?.[0]?.payload as { nomeCompleto?: string })?.nomeCompleto ?? ""}
-                  />
-                  <Bar dataKey="horas" name="Horas" fill={COLOR.resp} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+            totalHoras > 0 ? (
+              <div style={{ height }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={chartData} layout="vertical" margin={{ top: 4, right: narrow ? 76 : 96, bottom: 0, left: 0 }} barCategoryGap="22%">
+                    <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={COLOR.grid} />
+                    <XAxis type="number" tick={AXIS_TICK} tickFormatter={fmtAxis} domain={xHoras.domain} ticks={xHoras.ticks} />
+                    <YAxis type="category" dataKey="nomeCompleto" width={yWidth} tick={categoryTick} interval={0} tickLine={false} />
+                    <Tooltip
+                      cursor={CURSOR}
+                      content={({ active, payload }) => {
+                        const p = active ? (payload?.[0]?.payload as SectorChartRow | undefined) : undefined;
+                        if (!p) return null;
+                        return (
+                          <TipBox
+                            title={tooltipTitle(p)}
+                            rows={[
+                              ["Horas no período", `${fmtNum(p.horas)} h`, COLOR.hours],
+                              ["Participação no recorte", fmtPct(p.participacao)],
+                              ["Consumo acumulado", p.horas_acumuladas == null ? "—" : `${fmtNum(p.horas_acumuladas)} h`],
+                              ["Meta somada dos atendimentos", `${fmtNum(p.horas_previstas, 0)} h`],
+                              ["Dentro da meta", fmtPct(p.pct_meta)],
+                            ]}
+                          />
+                        );
+                      }}
+                    />
+                    <Bar dataKey="horas" name="Horas no período" fill={COLOR.hours} maxBarSize={22} radius={[0, 3, 3, 0]}>
+                      <LabelList dataKey="horas_rotulo" position="right" style={{ fontSize: 11, fill: COLOR.axis }} />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <p className="ind-empty-inline">Sem horas apropriadas no período selecionado.</p>
+            )
           ) : (
             <p className="ind-muted">Indisponível nesta fonte.</p>
           )}
         </Panel>
       </div>
+      {byVolume.length > limit ? (
+        <div className="ind-more">
+          <button type="button" className="ind-btn" onClick={() => setShowAll((v) => !v)}>
+            {showAll ? `Mostrar os ${limit} maiores` : `Mostrar todos nos gráficos (${byVolume.length})`}
+          </button>
+        </div>
+      ) : null}
 
-      <Panel title={level === "grupos" ? "Comparativo entre grupos" : "Comparativo entre projetos"}>
+      <Panel
+        title={level === "grupos" ? "Comparativo entre grupos" : "Comparativo entre projetos"}
+        note="Clique no título de uma coluna para ordenar"
+      >
         <div className="ind-table-wrap">
           <table className="ind-table">
             <thead>
               <tr>
                 <th>{level === "grupos" ? "Grupo" : "Projeto"}</th>
-                <th className="num">Atendimentos</th>
+                <SortTh id="atendimentos" current={sortKey} onSort={setSortKey}>
+                  Atendimentos
+                </SortTh>
                 <th className="num">Empresas</th>
-                <th className="num">Horas no período</th>
+                <SortTh id="horas" current={sortKey} onSort={setSortKey}>
+                  Horas no período
+                </SortTh>
                 <th>Prazo</th>
-                <th className="num">% atraso</th>
-                <th className="num">% dentro da meta</th>
-                <th className="num">Metas excedidas</th>
+                <SortTh id="atraso" current={sortKey} onSort={setSortKey} title="Atrasados sobre a base com prazo calculável">
+                  % atraso
+                </SortTh>
+                <SortTh id="meta" current={sortKey} onSort={setSortKey} title="Ordena do menor para o maior cumprimento">
+                  % dentro da meta
+                </SortTh>
+                <SortTh id="excedidas" current={sortKey} onSort={setSortKey}>
+                  Metas excedidas
+                </SortTh>
                 <th aria-label="Ações" />
               </tr>
             </thead>
             <tbody>
-              {sorted.map((r) => (
+              {tableRows.map((r) => (
                 <tr key={r.key}>
                   <td>{r.nome}</td>
                   <td className="num">{r.atendimentos}</td>
@@ -541,14 +1122,25 @@ function Sectors({
 function CargaCell({ f }: { f: IndFuncionario }) {
   if (!f.carga.disponivel) return <span className="ind-muted">—</span>;
   const c = f.carga;
+  if (c.dias_com_apropriacao === 0) return <span className="ind-muted">Sem dias no período</span>;
   return (
     <span className="ind-carga">
-      {fmtNum(c.media_dia_com_apropriacao)} h · máx {fmtNum(c.max_dia?.horas)} h
-      {c.dias_excesso > 0 ? <span className="badge badge-late">{c.dias_excesso} &gt;10 h</span> : null}
-      {c.dias_atencao > 0 ? <span className="badge badge-warn">{c.dias_atencao} 8–10 h</span> : null}
+      <DistBar
+        compact
+        segments={[
+          { key: "normal", label: "Dias até 8 h", value: c.dias_normal, color: COLOR.ok },
+          { key: "atencao", label: "Dias entre 8 h e 10 h", value: c.dias_atencao, color: COLOR.warn },
+          { key: "excesso", label: "Dias acima de 10 h", value: c.dias_excesso, color: COLOR.late },
+        ]}
+      />
+      <span className="ind-carga-text">
+        média {fmtNum(c.media_dia_com_apropriacao)} h · máx {fmtNum(c.max_dia?.horas)} h
+      </span>
     </span>
   );
 }
+
+const SITUACAO_CARGA: Record<string, string> = { normal: "Normal (até 8 h)", atencao: "Atenção (8 h a 10 h)", excesso: "Excesso (acima de 10 h)" };
 
 function EmployeeDetail({
   detail,
@@ -566,6 +1158,8 @@ function EmployeeDetail({
   if (!detail) return <Panel title="Funcionário">{loading ? <p className="ind-muted">Carregando…</p> : null}</Panel>;
   const hours = detail.disponibilidade.horas;
   const carga = detail.carga_serie.map((r) => ({ ...r, rotulo: fmtDate(r.data).slice(0, 5) }));
+  const c = detail.carga.disponivel ? detail.carga : null;
+  const yCarga = axisScale(Math.max(12, ...carga.map((r) => r.horas ?? 0)), 4);
   return (
     <Panel
       title={detail.nome}
@@ -582,60 +1176,106 @@ function EmployeeDetail({
       }
     >
       <div className="ind-kpis compact">
-        <Kpi label="Horas no período" value={fmtHoras(detail.horas_total)} detail={hours ? `Resp. ${fmtNum(detail.horas_responsavel)} h · part. ${fmtNum(detail.horas_participante)} h` : undefined} />
-        <Kpi label="Atendimentos como responsável" value={fmtNum(detail.atendimentos_responsavel, 0)} detail={`${detail.prazo.atrasado} atrasados · ${detail.prazo.proximo} próximos`} tone={detail.prazo.atrasado > 0 ? "late" : undefined} />
-        <Kpi label="Dentro da meta de horas" value={hours ? fmtPct(detail.meta.pct_dentro_meta) : "Indisponível"} detail={hours ? `${detail.meta.excedido} excederam` : undefined} />
-        {detail.carga.disponivel ? (
+        <Kpi
+          label="Horas no período"
+          value={fmtHoras(detail.horas_total)}
+          detail={hours ? plural(detail.lancamentos, "lançamento", "lançamentos") : undefined}
+        />
+        <Kpi
+          label="Atendimentos como responsável"
+          value={fmtNum(detail.atendimentos_responsavel, 0)}
+          detail={`${plural(detail.prazo.atrasado, "atrasado", "atrasados")} · ${plural(detail.prazo.proximo, "próximo", "próximos")} do vencimento`}
+          tone={detail.prazo.atrasado > 0 ? "late" : undefined}
+        />
+        <Kpi
+          label="Dentro da meta de horas"
+          value={hours ? fmtPct(detail.meta.pct_dentro_meta) : "Indisponível"}
+          detail={hours ? plural(detail.meta.excedido, "excedeu", "excederam") : undefined}
+          tone={detail.meta.excedido > 0 ? "warn" : undefined}
+        />
+        {c ? (
           <Kpi
             label="Carga diária (todos os grupos)"
-            value={`${fmtNum(detail.carga.media_dia_com_apropriacao)} h/dia`}
-            detail={`Média nos dias com apropriação · máx ${fmtNum(detail.carga.max_dia?.horas)} h`}
-            tone={detail.carga.dias_excesso > 0 ? "late" : undefined}
+            value={c.dias_com_apropriacao > 0 ? `${fmtNum(c.media_dia_com_apropriacao)} h/dia` : "—"}
+            detail={c.dias_com_apropriacao > 0 ? `Média nos dias com apropriação · máx ${fmtNum(c.max_dia?.horas)} h` : "Sem dias com apropriação no período"}
+            tone={c.dias_excesso > 0 ? "late" : c.dias_atencao > 0 ? "warn" : undefined}
           />
         ) : null}
       </div>
 
-      {hours ? (
+      {hours && carga.length === 0 ? (
+        <div className="ind-detail-block">
+          <h3 className="ind-subtitle">Horas por período no recorte</h3>
+          <EvolutionChart evolucao={detail.evolucao} hoursAvailable={hours} split syncId="ind-funcionario" />
+          <p className="ind-note">
+            Carga diária: sem dias com apropriação no período
+            {detail.disponibilidade.carga_diaria_desde
+              ? ` (dados de carga disponíveis a partir de ${fmtDate(detail.disponibilidade.carga_diaria_desde)})`
+              : ""}
+            .
+          </p>
+        </div>
+      ) : null}
+
+      {hours && carga.length > 0 ? (
         <div className="ind-grid-2">
-          <div>
+          <div className="ind-detail-block">
             <h3 className="ind-subtitle">Carga diária</h3>
-            {carga.length === 0 ? (
-              <p className="ind-muted">Sem apropriações no período.</p>
-            ) : (
-              <div className="ind-chart">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={carga} margin={{ top: 8, right: 8, bottom: 0, left: -8 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#dbe5eb" />
-                    <XAxis dataKey="rotulo" tick={{ fontSize: 11 }} minTickGap={10} />
-                    <YAxis tick={{ fontSize: 11 }} width={40} />
-                    <Tooltip formatter={(value) => [tooltipHoras(value), "Horas no dia"]} labelFormatter={(_, p) => fmtDate((p?.[0]?.payload as { data?: string })?.data)} />
-                    <ReferenceLine y={8} stroke={COLOR.warn} strokeDasharray="4 4" />
-                    <ReferenceLine y={10} stroke={COLOR.late} strokeDasharray="4 4" />
-                    <Bar dataKey="horas" name="Horas no dia">
-                      {carga.map((r) => (
-                        <Cell key={r.data} fill={r.situacao === "excesso" ? COLOR.late : r.situacao === "atencao" ? COLOR.warn : COLOR.resp} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
+            {c && c.dias_com_apropriacao > 0 ? (
+              <ul className="ind-chips">
+                <li className="ok">{plural(c.dias_normal, "dia", "dias")} até 8 h</li>
+                <li className="warn">{plural(c.dias_atencao, "dia", "dias")} entre 8 h e 10 h</li>
+                <li className="late">{plural(c.dias_excesso, "dia", "dias")} acima de 10 h</li>
+              </ul>
+            ) : null}
+            <div className="ind-chart">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={carga} margin={{ top: 12, right: 8, bottom: 0, left: -10 }} barCategoryGap="12%">
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={COLOR.grid} />
+                  <XAxis dataKey="rotulo" tick={AXIS_TICK} minTickGap={12} tickLine={false} />
+                  <YAxis tick={AXIS_TICK} width={40} axisLine={false} tickLine={false} domain={yCarga.domain} ticks={yCarga.ticks} />
+                  <Tooltip
+                    cursor={CURSOR}
+                    content={({ active, payload }) => {
+                      const p = active ? (payload?.[0]?.payload as (typeof carga)[number] | undefined) : undefined;
+                      if (!p) return null;
+                      return (
+                        <TipBox
+                          title={`${fmtDate(p.data)} · ${fmtWeekday(p.data)}`}
+                          rows={[
+                            ["Horas no dia", `${fmtNum(p.horas)} h`],
+                            ["Como responsável", `${fmtNum(p.horas_responsavel)} h`],
+                            ["Como participante", `${fmtNum(p.horas_participante)} h`],
+                          ]}
+                          foot={SITUACAO_CARGA[p.situacao]}
+                        />
+                      );
+                    }}
+                  />
+                  <ReferenceLine y={8} stroke={COLOR.warn} strokeDasharray="4 4" label={{ value: "8 h", position: "insideTopLeft", fontSize: 10, fill: COLOR.axis }} />
+                  <ReferenceLine y={10} stroke={COLOR.late} strokeDasharray="4 4" label={{ value: "10 h", position: "insideTopLeft", fontSize: 10, fill: COLOR.axis }} />
+                  <Bar dataKey="horas" name="Horas no dia" maxBarSize={22} radius={[2, 2, 0, 0]}>
+                    {carga.map((r) => (
+                      <Cell key={r.data} fill={r.situacao === "excesso" ? COLOR.late : r.situacao === "atencao" ? COLOR.warn : COLOR.hours} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
             {detail.disponibilidade.carga_diaria_desde ? (
-              <p className="ind-note">Carga completa a partir de {fmtDate(detail.disponibilidade.carga_diaria_desde)}.</p>
+              <p className="ind-note">Dados de carga disponíveis a partir de {fmtDate(detail.disponibilidade.carga_diaria_desde)}.</p>
             ) : null}
           </div>
-          <div>
-            <h3 className="ind-subtitle">Horas no recorte por período</h3>
-            <EvolutionChart evolucao={detail.evolucao} hoursAvailable={hours} />
+          <div className="ind-detail-block">
+            <h3 className="ind-subtitle">Horas por período no recorte</h3>
+            <EvolutionChart evolucao={detail.evolucao} hoursAvailable={hours} split syncId="ind-funcionario" />
           </div>
         </div>
       ) : null}
 
-      <h3 className="ind-subtitle">
-        Atendimentos sob responsabilidade ({detail.atendimentos_total})
-      </h3>
+      <h3 className="ind-subtitle">Atendimentos sob responsabilidade ({detail.atendimentos_total})</h3>
       {detail.atendimentos.length === 0 ? (
-        <p className="ind-muted">Nenhum atendimento sob responsabilidade estimada no filtro.</p>
+        <p className="ind-empty-inline">Nenhum atendimento sob responsabilidade estimada no filtro.</p>
       ) : (
         <div className="ind-table-wrap">
           <table className="ind-table">
@@ -687,6 +1327,18 @@ function PrazoBadge({ row }: { row: IndAtendimento }) {
   }
 }
 
+type EmployeeChartRow = {
+  nome: string;
+  nomeCompleto: string;
+  id: string;
+  responsavel: number;
+  participante: number;
+  total: number;
+  total_rotulo: string;
+  atendimentos: number;
+  atrasados: number;
+};
+
 function Employees({
   data,
   selectedId,
@@ -696,6 +1348,7 @@ function Employees({
   selectedId: string | null;
   onSelect: (id: string) => void;
 }) {
+  const narrow = useNarrow();
   const [showAll, setShowAll] = useState(false);
   const [order, setOrder] = useState<"horas" | "atrasos" | "carga">("horas");
   const hours = data.disponibilidade.horas;
@@ -711,58 +1364,137 @@ function Employees({
     return list;
   }, [data, order]);
   if (rows.length === 0) return <div className="empty">Nenhum funcionário com atendimentos ou horas no filtro.</div>;
-  const chartRows = (showAll ? data.funcionarios : data.funcionarios.slice(0, 15)).map((f) => ({
-    nome: shortName(f.nome),
-    nomeCompleto: f.nome,
-    id: f.employee_id,
-    responsavel: f.horas_responsavel ?? 0,
-    participante: f.horas_participante ?? 0,
-  }));
-  const height = Math.max(160, chartRows.length * 30 + 48);
+  const limit = 15;
+  const withHours = data.funcionarios.filter((f) => (f.horas_total ?? 0) > 0);
+  const chartRows: EmployeeChartRow[] = (showAll ? withHours : withHours.slice(0, limit)).map((f) => {
+    const total = f.horas_total ?? 0;
+    return {
+      nome: shortPerson(f.nome, narrow ? 13 : 20),
+      nomeCompleto: f.nome,
+      id: f.employee_id,
+      responsavel: f.horas_responsavel ?? 0,
+      participante: f.horas_participante ?? 0,
+      total,
+      total_rotulo: `${fmtNum(total, 0)} h`,
+      atendimentos: f.atendimentos_responsavel,
+      atrasados: f.prazo.atrasado,
+    };
+  });
+  const height = Math.max(150, chartRows.length * (narrow ? 28 : 30) + 40);
+  const xHoras = axisScale(Math.max(0, ...chartRows.map((r) => r.total)), narrow ? 3 : 5);
+  // Nomes já abreviados por shortPerson: uma linha, sem a quebra automática do Recharts.
+  const personTick = (props: { x?: number | string; y?: number | string; payload?: { value?: unknown } }) => (
+    <CategoryTick {...props} perLine={40} />
+  );
+  // O rótulo do total fica no fim da barra empilhada: no segmento "participante" quando
+  // existir, senão no segmento "responsável".
+  const totalLabel =
+    (segment: "responsavel" | "participante") =>
+    (props: { x?: number | string; y?: number | string; width?: number | string; height?: number | string; index?: number }) => {
+      const row = props.index != null ? chartRows[props.index] : undefined;
+      if (!row || row.total <= 0) return null;
+      if ((segment === "participante") !== row.participante > 0) return null;
+      const x = Number(props.x ?? 0) + Number(props.width ?? 0) + 6;
+      const y = Number(props.y ?? 0) + Number(props.height ?? 0) / 2;
+      return (
+        <text x={x} y={y} dominantBaseline="central" fontSize={11} fill={COLOR.axis}>
+          {row.total_rotulo}
+        </text>
+      );
+    };
+  const coverage = coverageNote(data.disponibilidade);
+  const dimmed = (id: string) => (selectedId && selectedId !== id ? 0.35 : 1);
   return (
     <>
       {hours ? (
         <Panel
           title="Horas apropriadas por funcionário"
-          note="Responsável e participante separados; o total não duplica lançamentos. Horas medem esforço registrado, não produtividade."
+          note="Total no período, separado em horas como responsável e como participante, sem duplicar lançamentos. Horas medem esforço registrado, não produtividade."
           actions={
-            data.funcionarios.length > 15 ? (
+            withHours.length > limit ? (
               <button type="button" className="ind-btn" onClick={() => setShowAll((v) => !v)}>
-                {showAll ? "Mostrar 15 maiores" : `Mostrar todos (${data.funcionarios.length})`}
+                {showAll ? `Mostrar os ${limit} maiores` : `Mostrar todos (${withHours.length})`}
               </button>
             ) : undefined
           }
         >
-          <div style={{ height }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={chartRows}
-                layout="vertical"
-                margin={{ top: 4, right: 12, bottom: 0, left: 4 }}
-                onClick={(state) => {
-                  const idx = state?.activeTooltipIndex;
-                  if (idx != null && chartRows[Number(idx)]) onSelect(chartRows[Number(idx)].id);
-                }}
-              >
-                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#dbe5eb" />
-                <XAxis type="number" tick={{ fontSize: 11 }} />
-                <YAxis type="category" dataKey="nome" width={140} tick={{ fontSize: 11 }} interval={0} />
-                <Tooltip
-                  formatter={(value, name) => [tooltipHoras(value), name]}
-                  labelFormatter={(_, p) => (p?.[0]?.payload as { nomeCompleto?: string })?.nomeCompleto ?? ""}
-                />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="responsavel" name="Como responsável" stackId="h" fill={COLOR.resp} cursor="pointer" />
-                <Bar dataKey="participante" name="Como participante" stackId="h" fill={COLOR.part} cursor="pointer" />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {chartRows.length === 0 ? (
+            <p className="ind-empty-inline">Sem horas apropriadas no período selecionado.</p>
+          ) : (
+            <>
+              <div style={{ height }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={chartRows}
+                    layout="vertical"
+                    margin={{ top: 4, right: 56, bottom: 0, left: 0 }}
+                    barCategoryGap="20%"
+                    onClick={(state) => {
+                      const idx = state?.activeTooltipIndex;
+                      if (idx != null && chartRows[Number(idx)]) onSelect(chartRows[Number(idx)].id);
+                    }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={COLOR.grid} />
+                    <XAxis type="number" tick={AXIS_TICK} tickFormatter={fmtAxis} domain={xHoras.domain} ticks={xHoras.ticks} />
+                    <YAxis type="category" dataKey="nome" width={narrow ? 104 : 168} tick={personTick} interval={0} tickLine={false} />
+                    <Tooltip
+                      cursor={CURSOR}
+                      content={({ active, payload }) => {
+                        const p = active ? (payload?.[0]?.payload as EmployeeChartRow | undefined) : undefined;
+                        if (!p) return null;
+                        return (
+                          <TipBox
+                            title={p.nomeCompleto}
+                            rows={[
+                              ["Total no período", `${fmtNum(p.total)} h`],
+                              ["Como responsável", `${fmtNum(p.responsavel)} h`, COLOR.hours],
+                              ["Como participante", `${fmtNum(p.participante)} h`, COLOR.part],
+                              ["Atendimentos como responsável", `${p.atendimentos}`],
+                              ["Atrasados", `${p.atrasados}`],
+                            ]}
+                            foot="Clique para ver o detalhe."
+                          />
+                        );
+                      }}
+                    />
+                    <Bar dataKey="responsavel" name="Como responsável" stackId="h" fill={COLOR.hours} cursor="pointer" maxBarSize={20}>
+                      {chartRows.map((r) => (
+                        <Cell key={r.id} fillOpacity={dimmed(r.id)} />
+                      ))}
+                      <LabelList dataKey="total_rotulo" content={totalLabel("responsavel")} />
+                    </Bar>
+                    <Bar dataKey="participante" name="Como participante" stackId="h" fill={COLOR.part} cursor="pointer" maxBarSize={20}>
+                      {chartRows.map((r) => (
+                        <Cell key={r.id} fillOpacity={dimmed(r.id)} />
+                      ))}
+                      <LabelList dataKey="total_rotulo" content={totalLabel("participante")} />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="ind-chart-legend">
+                <span>
+                  <i style={{ background: COLOR.hours }} />
+                  Como responsável
+                </span>
+                <span>
+                  <i style={{ background: COLOR.part }} />
+                  Como participante
+                </span>
+              </div>
+            </>
+          )}
         </Panel>
       ) : null}
 
       <Panel
         title="Comparativo entre funcionários"
-        note="Atendimentos pela responsabilidade estimada. Carga diária considera todos os grupos, projetos e status."
+        note={
+          <>
+            Atendimentos pela responsabilidade estimada. Carga diária considera todos os grupos, projetos e status.
+            {coverage ? ` ${coverage}` : null}
+          </>
+        }
         actions={
           <label className="ind-inline">
             Ordenar por{" "}
@@ -779,13 +1511,13 @@ function Employees({
             <thead>
               <tr>
                 <th>Funcionário</th>
-                <th className="num">Resp.</th>
-                <th className="num">Part.</th>
-                <th className="num">Total</th>
+                <th className="num">Total (h)</th>
+                <th className="num">Como responsável (h)</th>
+                <th className="num">Como participante (h)</th>
                 <th className="num">Atendimentos</th>
                 <th>Prazo</th>
                 <th className="num">Metas excedidas</th>
-                <th>Carga diária (média · máx)</th>
+                <th>Carga diária (dias por faixa)</th>
               </tr>
             </thead>
             <tbody>
@@ -800,11 +1532,11 @@ function Employees({
                       {f.nome}
                     </button>
                   </td>
-                  <td className="num">{hours ? fmtNum(f.horas_responsavel) : "—"}</td>
-                  <td className="num">{hours ? fmtNum(f.horas_participante) : "—"}</td>
                   <td className="num">
                     <strong>{hours ? fmtNum(f.horas_total) : "—"}</strong>
                   </td>
+                  <td className="num">{hours ? fmtNum(f.horas_responsavel) : "—"}</td>
+                  <td className="num">{hours ? fmtNum(f.horas_participante) : "—"}</td>
                   <td className="num">{f.atendimentos_responsavel}</td>
                   <td className="ind-cell-dist">
                     {f.atendimentos_responsavel > 0 ? <DistBar segments={prazoSegments(f.prazo)} compact /> : <span className="ind-muted">—</span>}
@@ -831,9 +1563,40 @@ export type IndicatorsProps = {
   onFilterGroup: (id: string) => void;
   onFilterProject: (id: string) => void;
   onOpenEmployee: (id: string, nome: string, atendimentoId?: string) => void;
+  onSyncedAt?: (iso: string | null) => void;
 };
 
-export default function Indicators({ groupIds, productIds, onFilterGroup, onFilterProject, onOpenEmployee }: IndicatorsProps) {
+type SyncState = Pick<StatusResp, "sync_running" | "sync_last_error" | "synced_at"> & { checked_at: number };
+
+/** Duas execuções programadas (a cada 6 h) sem sucesso, com folga para atrasos do agendador. */
+const STALE_AFTER_MS = 13 * 60 * 60 * 1000;
+const SYNC_POLL_MS = 30_000;
+
+function SyncLine({ data, sync, refreshing }: { data: IndicadoresResp; sync: SyncState | null; refreshing: boolean }) {
+  const label = fmtDateTime(data.synced_at);
+  const running = Boolean(sync?.sync_running);
+  const age = data.synced_at && sync ? sync.checked_at - new Date(data.synced_at).getTime() : null;
+  const stale = !running && age != null && age > STALE_AFTER_MS;
+  return (
+    <p className="ind-sync" aria-live="polite">
+      {data.source_kind === "sgt" ? (
+        <span>
+          Última sincronização com o SGT: <strong>{label ?? "—"}</strong>
+        </span>
+      ) : (
+        <span>Dados de planilha importada (sem sincronização automática).</span>
+      )}
+      {running ? <span className="ind-sync-run">Sincronização em andamento; os indicadores serão atualizados ao concluir.</span> : null}
+      {!running && sync?.sync_last_error ? (
+        <span className="ind-sync-warn">A última tentativa de sincronização não foi concluída; os dados exibidos são os da sincronização acima.</span>
+      ) : null}
+      {stale ? <span className="ind-sync-warn">Dados sincronizados há mais de 13 horas.</span> : null}
+      {refreshing ? <span>Atualizando a tela…</span> : null}
+    </p>
+  );
+}
+
+export default function Indicators({ groupIds, productIds, onFilterGroup, onFilterProject, onOpenEmployee, onSyncedAt }: IndicatorsProps) {
   const [tab, setTab] = useState<Tab>("geral");
   const [preset, setPreset] = useState<Preset>("90d");
   const [today] = useState(() => todaySaoPauloIso());
@@ -844,6 +1607,10 @@ export default function Indicators({ groupIds, productIds, onFilterGroup, onFilt
   const [employeeId, setEmployeeId] = useState<string | null>(null);
   const [detail, setDetail] = useState<IndFuncionarioDetalhe | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [sync, setSync] = useState<SyncState | null>(null);
+  // Snapshot exibido: undefined = nada carregado ainda; null = carregado sem sincronização.
+  const shownSyncRef = useRef<string | null | undefined>(undefined);
 
   const range = preset === "custom" ? custom : presetRange(preset, today);
   const customInvalid = preset === "custom" && Boolean(range.inicio && range.fim && range.inicio > range.fim);
@@ -872,7 +1639,46 @@ export default function Indicators({ groupIds, productIds, onFilterGroup, onFilt
       ctrl.abort();
       window.clearTimeout(t);
     };
-  }, [filtro, customInvalid]);
+  }, [filtro, customInvalid, refreshKey]);
+
+  useEffect(() => {
+    if (!data) return;
+    shownSyncRef.current = data.synced_at ?? null;
+    onSyncedAt?.(data.synced_at ?? null);
+  }, [data, onSyncedAt]);
+
+  // Consulta leve ao /status: ao abrir, ao voltar à aba do navegador e, só enquanto houver
+  // sincronização em andamento, a cada 30 s. Um snapshot novo recarrega os indicadores.
+  const checkStatus = useCallback(async () => {
+    try {
+      const st = await fetchStatus();
+      setSync({ sync_running: st.sync_running, sync_last_error: st.sync_last_error, synced_at: st.synced_at, checked_at: Date.now() });
+      const shown = shownSyncRef.current;
+      if (shown !== undefined && (st.synced_at ?? null) !== shown) setRefreshKey((k) => k + 1);
+    } catch {
+      /* estado da sincronização é informativo; falhas não bloqueiam os indicadores */
+    }
+  }, []);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => void checkStatus(), 0);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void checkStatus();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [checkStatus]);
+
+  useEffect(() => {
+    if (!sync?.sync_running) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") void checkStatus();
+    }, SYNC_POLL_MS);
+    return () => window.clearInterval(id);
+  }, [sync?.sync_running, checkStatus]);
 
   useEffect(() => {
     if (!employeeId || customInvalid) return;
@@ -894,7 +1700,7 @@ export default function Indicators({ groupIds, productIds, onFilterGroup, onFilt
       ctrl.abort();
       window.clearTimeout(t);
     };
-  }, [employeeId, filtro, customInvalid]);
+  }, [employeeId, filtro, customInvalid, refreshKey]);
 
   const currentDetail = detail && detail.employee_id === employeeId ? detail : null;
 
@@ -906,9 +1712,6 @@ export default function Indicators({ groupIds, productIds, onFilterGroup, onFilt
   function openAttendance(row: IndAtendimento) {
     if (row.responsavel_id) onOpenEmployee(row.responsavel_id, row.responsavel_nome ?? row.responsavel_id, row.atendimento_id);
   }
-
-  const periodLabel =
-    range.inicio && range.fim ? `${fmtDate(range.inicio)} a ${fmtDate(range.fim)}` : "todo o histórico disponível";
 
   return (
     <div className="ind-root">
@@ -956,10 +1759,8 @@ export default function Indicators({ groupIds, productIds, onFilterGroup, onFilt
           ) : null}
         </div>
       </div>
-      <p className="ind-note">
-        Horas apropriadas em {periodLabel} (America/Sao_Paulo). Atendimentos, prazos e metas refletem a posição atual.
-      </p>
 
+      {data && data.loaded ? <SyncLine data={data} sync={sync} refreshing={loading} /> : null}
       {customInvalid ? <div className="banner err">A data inicial deve ser anterior ou igual à final.</div> : null}
       {error ? <div className="banner err">{error}</div> : null}
       {loading && !data ? <div className="banner info">Carregando indicadores…</div> : null}
@@ -967,7 +1768,11 @@ export default function Indicators({ groupIds, productIds, onFilterGroup, onFilt
       {data && !data.loaded ? (
         <div className="empty">
           <p>Ainda não há dados disponíveis para os indicadores.</p>
-          <p>Os gráficos são exibidos após a carga de dados pela operação administrativa.</p>
+          <p>
+            {sync?.sync_running
+              ? "Sincronização com o SGT em andamento; os indicadores serão exibidos ao concluir."
+              : "Os gráficos são exibidos após a carga de dados pela operação administrativa."}
+          </p>
         </div>
       ) : null}
 

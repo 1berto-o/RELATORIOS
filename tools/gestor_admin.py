@@ -12,6 +12,7 @@ Variáveis de ambiente:
 Exemplos:
   python tools/gestor_admin.py status
   python tools/gestor_admin.py sync --wait
+  python tools/gestor_admin.py sync --wait --skip-if-running   (rotina programada)
   python tools/gestor_admin.py import planilha.xlsx
   python tools/gestor_admin.py runs
   python tools/gestor_admin.py activate 12 --yes
@@ -36,10 +37,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_API = "https://gestor-bp-api.onrender.com/api"
 TIMEOUT = 120
+STATUS_POLL_MAX_FAILURES = 6
 BACKUP_FORMAT = "gestor-bp-backup"
 BACKUP_TABLES = (
     "produtos",
@@ -197,26 +200,102 @@ def cmd_status(_args) -> None:
     _print({k: st.get(k) for k in keys})
 
 
-def cmd_sync(args) -> None:
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _step_summary(lines: list[str]) -> None:
+    """Resumo da execução no GitHub Actions (somente dados já públicos em /status)."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+
+def _snapshot_label(st: dict) -> str:
+    stats = st.get("stats") or {}
+    parts = [f"snapshot {st.get('sync_run_id')}", f"sincronizado em {st.get('synced_at')}"]
+    if stats.get("atendimentos_em_execucao") is not None:
+        parts.append(f"{stats['atendimentos_em_execucao']} atendimentos")
+    if stats.get("producao_lancamentos") is not None:
+        parts.append(f"{stats['producao_lancamentos']} lançamentos")
+    return " · ".join(parts)
+
+
+def _run_sync(args) -> tuple[str, str]:
+    """Dispara a sincronização oficial do backend e acompanha até o fim.
+
+    Devolve (resultado, detalhe). Falhas levantam AdminError. O backend só substitui o
+    snapshot ativo após a conclusão validada; em falha, os dados anteriores continuam ativos.
+    """
     _wake()
-    resp = _request("POST", "/admin/sync/sgt")
+    before = _request("GET", "/status", admin=False)
+    try:
+        resp = _request("POST", "/admin/sync/sgt")
+    except AdminError as exc:
+        if getattr(args, "skip_if_running", False) and str(exc).startswith("HTTP 409"):
+            return "ignorada", f"Outra carga já está em andamento ({exc})."
+        raise
     print(resp.get("message", "Sincronização iniciada."))
     if not args.wait:
-        return
+        return "iniciada", "Execução em segundo plano no backend; acompanhe com 'status'."
     started = time.monotonic()
     last_progress = None
+    failures = 0
     while time.monotonic() - started < args.timeout:
         time.sleep(5)
-        st = _request("GET", "/status", admin=False)
+        try:
+            st = _request("GET", "/status", admin=False)
+        except AdminError as exc:
+            failures += 1
+            print(f"  … estado indisponível ({failures}/{STATUS_POLL_MAX_FAILURES}): {exc}")
+            if failures >= STATUS_POLL_MAX_FAILURES:
+                raise AdminError("A API deixou de responder durante a sincronização; consulte 'status'.") from None
+            continue
+        failures = 0
         if st.get("sync_progress") and st.get("sync_progress") != last_progress:
             last_progress = st["sync_progress"]
             print(f"  … {last_progress}")
         if not st.get("sync_running"):
             if st.get("sync_last_error"):
-                raise AdminError(f"Sincronização falhou: {st['sync_last_error']}")
-            print(f"Concluída. Snapshot ativo: {st.get('sync_run_id')} · sincronizado em {st.get('synced_at')}")
-            return
+                raise AdminError(f"Sincronização falhou: {st['sync_last_error']} Dados anteriores preservados.")
+            if not st.get("synced_at") or st.get("synced_at") == before.get("synced_at"):
+                # Ex.: reinício do serviço durante a coleta (o estado em memória se perde).
+                raise AdminError(
+                    "A sincronização terminou sem publicar um novo snapshot. Dados anteriores preservados."
+                )
+            return "sucesso", _snapshot_label(st)
     raise AdminError("Tempo de espera esgotado; consulte 'status'.")
+
+
+def cmd_sync(args) -> None:
+    started_at = _utc_now()
+    t0 = time.monotonic()
+    print(f"Início: {started_at}")
+    result, detail, error = "falha", "", None
+    try:
+        result, detail = _run_sync(args)
+    except AdminError as exc:
+        error = exc
+        detail = str(exc)
+    finished_at = _utc_now()
+    duration = time.monotonic() - t0
+    print(f"Término: {finished_at}")
+    print(f"Duração: {duration:.0f} s")
+    print(f"Resultado: {result} — {detail}")
+    _step_summary(
+        [
+            "### Sincronização SGT",
+            "",
+            "| Início (UTC) | Término (UTC) | Duração | Resultado |",
+            "|---|---|---|---|",
+            f"| {started_at} | {finished_at} | {duration:.0f} s | {result} |",
+            "",
+            detail,
+        ]
+    )
+    if error is not None:
+        raise error
 
 
 def cmd_import(args) -> None:
@@ -310,6 +389,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("sync", help="inicia sincronização SGT")
     p.add_argument("--wait", action="store_true")
     p.add_argument("--timeout", type=int, default=1200)
+    p.add_argument(
+        "--skip-if-running",
+        action="store_true",
+        help="encerra sem erro se outra sincronização ou importação já estiver em andamento",
+    )
     p.set_defaults(fn=cmd_sync)
     p = sub.add_parser("import", help="importa planilha .xlsx")
     p.add_argument("file")
