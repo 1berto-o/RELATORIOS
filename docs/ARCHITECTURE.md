@@ -1,5 +1,10 @@
 # Arquitetura — Release 1
 
+> **Documento histórico.** Descreve a camada SQLAlchemy da Release 1, que não é usada pela API
+> atual (`app.main`). Arquitetura vigente: persistência por snapshots em PostgreSQL
+> (`docs/PERSISTENCIA_E_BACKUP.md`), publicação (`docs/DEPLOY.md`) e reversão
+> (`docs/ROLLBACK.md`).
+
 ## Camadas
 
 1. **Raw / Importação** (`import_batches`, `raw_sheet_rows`, arquivos em `backend/uploads/committed`)

@@ -1,4 +1,7 @@
 # Blueprint opcional para o Render.
+# Deploy único: o workflow .github/workflows/render-backend-deploy.yml dispara o deploy
+# somente após os testes de segurança passarem. O auto-deploy do Render fica desligado
+# para não haver dois deploys do mesmo commit nem deploy sem a verificação.
 
 services:
   - type: web
@@ -7,11 +10,13 @@ services:
     plan: free
     region: virginia
     rootDir: backend
-    autoDeploy: true
+    autoDeployTrigger: "off"
     branch: main
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /api/health
+    # A verificação impede que uma versão sem proteção administrativa entre no ar.
+    startCommand: python -m app.security_check && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    # Liveness sem banco: indisponibilidade do Neon não reinicia a API.
+    healthCheckPath: /api/health/live
     envVars:
       - key: PYTHONPATH
         value: .
@@ -29,3 +34,13 @@ services:
         value: "45"
       - key: SGT_PAGE_LIMIT
         value: "100"
+      # Segredos definidos somente no painel do Render (nunca versionados).
+      - key: ADMIN_API_TOKEN
+        sync: false
+      # Connection string DIRETA do Neon (host sem "-pooler").
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_POOL_MAX_SIZE
+        value: "4"
+      - key: DB_SNAPSHOT_RETENTION
+        value: "3"

@@ -2,11 +2,13 @@
 
 Consulta operacional do Brasil Mais Produtivo a partir de **sincronização SGT** ou planilha Excel.
 
-A aplicação **não exige autenticação** de usuário final. Qualquer pessoa com acesso à URL pode sincronizar/importar e consultar os dados carregados em memória.
+A consulta **não exige login**. Sincronização, importação, limpeza, backup e restauração são
+operações administrativas protegidas pelo segredo `ADMIN_API_TOKEN` e executadas pela
+ferramenta local `tools/gestor_admin.py`. Em produção os dados persistem em PostgreSQL (Neon).
 
 ## Fluxo
 
-1. Sincronizar com o SGT **ou** importar Excel (`.xlsx`)
+1. Administrador sincroniza com o SGT **ou** importa Excel (`.xlsx`) via `tools/gestor_admin.py`
 2. Escolher um ou vários produtos no filtro dinâmico
 3. Ver responsáveis estimados
 4. Selecionar um responsável
@@ -17,10 +19,26 @@ Seleção inicial: Manufatura Enxuta e Eficiência Energética (IDs 869/870 quan
 
 Atendimentos sem horas de produção apropriada aparecem em **Sem consultor identificado**.
 
+## Indicadores gerenciais
+
+Área **Indicadores** (visão geral, setores e funcionários), com os mesmos filtros de grupos e
+projetos e seleção de período. Agregação no backend, em cache por snapshot publicado:
+
+- `GET /api/indicadores?grupo=…&produto=…&inicio=AAAA-MM-DD&fim=AAAA-MM-DD`
+- `GET /api/indicadores/funcionarios/{id}` (mesmos parâmetros): carga diária, evolução e
+  atendimentos sob responsabilidade estimada
+
+Regras: meta de horas por atendimento 76/96/120 h (micro/pequena/demais; consumo acumulado);
+prazo 75/90/120 dias a partir da execução; carga diária ≤ 8 h normal, até 10 h atenção, acima
+excesso (todos os grupos, projetos e status); responsável × participante sem duplicidade;
+datas em America/Sao_Paulo. O período filtra apenas as horas; prazos e metas refletem a posição
+atual. Somente atendimentos Aceito/Em execução são carregados (concluídos indisponíveis).
+
 ## Stack
 
-- **Backend:** FastAPI (dados em memória, sem banco)
-- **Frontend:** React + Vite + TypeScript
+- **Backend:** FastAPI; PostgreSQL (Neon, conexão direta) com snapshots versionados; memória
+  como cache do snapshot ativo (sem `DATABASE_URL`: modo memória, só para desenvolvimento)
+- **Frontend:** React + Vite + TypeScript (somente leituras públicas)
 
 ## Integração SGT
 
@@ -31,7 +49,8 @@ Backend consome `https://api.sgt.isitics.com` com `Authorization: Bearer <token>
 | `SGT_INTEGRATION_TOKEN` | Render / `.env` backend | Token de integração |
 | `SGT_API_BASE_URL` | opcional | padrão `https://api.sgt.isitics.com` |
 
-Endpoint: `POST /api/sync/sgt`
+Endpoint administrativo: `POST /api/admin/sync/sgt` (exige `X-Admin-Token`); uso recomendado:
+`python tools/gestor_admin.py sync --wait`.
 
 Vínculo consultor↔atendimento: lançamentos de `/integracao-producao-apropriada` (`idatendimento` + `idcolaborador2`).
 
@@ -52,7 +71,7 @@ npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
 - API: http://127.0.0.1:8000
-- Health: http://127.0.0.1:8000/api/health
+- Health: http://127.0.0.1:8000/api/health (banco) e `/api/health/live` (processo)
 - UI: http://127.0.0.1:5173
 
 Variáveis de exemplo: `.env.example` e `frontend/.env.example`.
@@ -62,11 +81,13 @@ Variáveis de exemplo: `.env.example` e `frontend/.env.example`.
 ```bash
 cd backend
 pytest -q
+# Persistência: TEST_DATABASE_URL apontando para um PostgreSQL descartável (nunca produção)
 ```
 
 ## Hospedagem
 
-Ver `docs/DEPLOY.md` (Cloudflare Workers + Render).
+Ver `docs/DEPLOY.md` (Cloudflare Workers + Render), `docs/PERSISTENCIA_E_BACKUP.md` e
+`docs/ROLLBACK.md`.
 
 Frontend (Cloudflare Workers):
 
@@ -79,8 +100,7 @@ Publicar sempre o build em `frontend/dist` (nunca a pasta `src` de desenvolvimen
 
 ## Limitações
 
-- Sem autenticação (acesso público à URL)
-- Dados só em memória (reinício da API exige nova sync/importação)
+- Consulta pública sem login (operações administrativas protegidas por segredo)
 - Um conjunto de dados compartilhado por todos os visitantes
 - Plano gratuito do Render pode suspender o serviço por inatividade
 - Atendimentos sem produção apropriada não têm consultor identificável via API

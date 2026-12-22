@@ -7,13 +7,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.services.deadline import today_sao_paulo
+from app.services.hours_ledger import HoursBucket, HoursLedger, employee_hours_payload
 from app.services.irregularity import is_attendance_irregular, nome_alerta_from_ratio, irregularity_ratio
-from app.services.producao_hours import (
-    carga_diaria_payload,
-    daily_hours_by_employee,
-    iter_trusted_launches,
-    sum_launch_hours,
-)
+from app.services.producao_hours import carga_diaria_payload, daily_load_entries
 from app.services.service_groups import iter_eligible_attendances
 from app.services.simple_store import (
     UNASSIGNED_EMPLOYEE_ID,
@@ -25,7 +21,7 @@ from app.services.simple_store import (
 
 NO_SEGMENT = "__geral__"
 
-API_BUILD_ID = "2.5.2-consolidate-cards"
+API_BUILD_ID = "2.7.0-indicadores-gerenciais"
 
 
 @dataclass
@@ -43,27 +39,17 @@ def build_consultant_cards(
     query: str | None,
 ) -> dict[str, Any]:
     products_by_id = products_by_id_map(state)
-    launches = list(state.production_launches)
-    colab_to_employee = dict(state.colab_id_to_employee_id)
-    eligible_ids = {
-        att.atendimento_id
-        for att in iter_eligible_attendances(
-            state.companies_by_employee,
-            selected_group_ids=selected_group_ids,
-            selected_product_ids=selected_product_ids,
-            products_by_id=products_by_id,
-        )
-    }
-
-    daily_totals = (
-        daily_hours_by_employee(
-            launches,
-            eligible_atendimento_ids=eligible_ids,
-            colab_to_employee=colab_to_employee,
-        )
-        if state.source_kind == "sgt"
-        else {}
+    eligible_ids = eligible_attendance_ids(
+        state,
+        selected_group_ids=selected_group_ids,
+        selected_product_ids=selected_product_ids,
     )
+    hours_available = state.source_kind == "sgt"
+    ledger = HoursLedger(state, atendimento_ids=eligible_ids)
+
+    # Carga diária: global (todos os grupos, projetos e status), independente dos filtros.
+    daily_entries = global_daily_entries(state) if hours_available else {}
+    daily_totals = {key: entry.horas for key, entry in daily_entries.items()}
     today = today_sao_paulo()
 
     items: list[dict[str, Any]] = []
@@ -137,28 +123,26 @@ def build_consultant_cards(
             segment_id = None
             segment_label = "Visão geral"
 
+        is_unassigned = employee.id == UNASSIGNED_EMPLOYEE_ID
         carga = (
             carga_diaria_payload(
                 employee_id=employee.id,
                 reference_date=None,
                 daily_totals=daily_totals,
+                daily_entries=daily_entries,
             )
-            if employee.id != UNASSIGNED_EMPLOYEE_ID
+            if not is_unassigned
             else None
         )
 
-        scoped = iter_trusted_launches(
-            launches,
-            eligible_atendimento_ids=eligible_ids,
-            colab_to_employee=colab_to_employee,
-            employee_id=employee.id,
-            atendimento_ids=merged.atendimento_ids,
+        # "Sem consultor" não é pessoa: suas horas aparecem nos cards dos participantes.
+        hours_fields = employee_hours_payload(
+            ledger.employee(employee.id),
+            available=hours_available and not is_unassigned,
         )
-        horas, horas_status = sum_launch_hours(scoped)
-        hours_source = "sgt_producao_apropriada" if state.source_kind == "sgt" else None
-        if state.source_kind != "sgt":
-            horas_status = "unavailable"
-            horas = None
+        if hours_available and is_unassigned:
+            hours_fields["horas_status"] = "no_launches"
+        hours_source = "sgt_producao_apropriada" if hours_available else None
 
         total_atd = len(merged.atendimento_ids)
         irregulares = len(merged.irregular_ids & merged.atendimento_ids)
@@ -180,8 +164,7 @@ def build_consultant_cards(
                 "irregularidade_pct": None if ratio is None else round(ratio * 100.0, 4),
                 "nome_alerta": nome_alerta_from_ratio(ratio),
                 "empresas_count": len(merged.company_keys),
-                "horas_apropriadas": horas,
-                "horas_status": horas_status,
+                **hours_fields,
                 "horas_fonte": hours_source,
                 "carga_diaria": carga,
             }
@@ -195,36 +178,109 @@ def build_consultant_cards(
         )
     )
 
-    employee_ids_visible = {row["employee_id"] for row in items}
-    filtered_total_launches = list(
-        iter_trusted_launches(
-            launches,
-            eligible_atendimento_ids=eligible_ids,
-            colab_to_employee=colab_to_employee,
-        )
-    )
-    filtered_total_launches = [
-        launch
-        for launch in filtered_total_launches
-        if colab_to_employee.get(launch.colaborador_id) in employee_ids_visible
-    ]
-    horas_total, summary_status = sum_launch_hours(filtered_total_launches)
-
-    if state.source_kind != "sgt":
-        summary_status = "unavailable"
-        horas_total = None
-    elif summary_status == "no_launches":
-        horas_total = None
-
     return {
         "items": items,
-        "summary": {
-            "cards": len(items),
-            "pessoas": len({row["employee_id"] for row in items}),
-            "atendimentos_elegiveis": len(eligible_ids),
-            "horas_apropriadas_total": horas_total,
-            "horas_status": summary_status,
-            "horas_fonte": "sgt_producao_apropriada" if state.source_kind == "sgt" else None,
-            "lancamentos_contabilizados": len({l.launch_id for l in filtered_total_launches}),
-        },
+        "summary": _summary(
+            ledger,
+            items,
+            eligible_count=len(eligible_ids),
+            hours_available=hours_available,
+        ),
     }
+
+
+def global_daily_entries(state: AppState) -> dict:
+    """Carga diária global, calculada uma vez por estado publicado (estado é imutável)."""
+    cached = state.derived_cache.get("daily_entries")
+    if cached is None:
+        cached = daily_load_entries(
+            state.production_launches,
+            colab_to_employee=state.colab_id_to_employee_id,
+            owner_colab_by_attendance=state.attendance_owner_colab,
+        )
+        state.derived_cache["daily_entries"] = cached
+    return cached
+
+
+def eligible_attendance_ids(
+    state: AppState,
+    *,
+    selected_group_ids: set[str] | None,
+    selected_product_ids: set[str] | None,
+) -> set[str]:
+    return {
+        att.atendimento_id
+        for att in iter_eligible_attendances(
+            state.companies_by_employee,
+            selected_group_ids=selected_group_ids,
+            selected_product_ids=selected_product_ids,
+            products_by_id=products_by_id_map(state),
+        )
+    }
+
+
+def _summary(
+    ledger: HoursLedger,
+    items: list[dict[str, Any]],
+    *,
+    eligible_count: int,
+    hours_available: bool,
+) -> dict[str, Any]:
+    """Resumo = soma exata dos cards visíveis; horas fora dos cards ficam explícitas."""
+    visible = {row["employee_id"] for row in items if not row["sem_consultor"]}
+    resp = HoursBucket()
+    part = HoursBucket()
+    outside = HoursBucket()
+    for employee_id, hours in ledger.by_employee.items():
+        if employee_id in visible:
+            resp.merge(hours.responsavel)
+            part.merge(hours.participante)
+        else:
+            outside.merge(hours.total)
+    outside.merge(ledger.unmapped)
+    total = HoursBucket()
+    total.merge(resp)
+    total.merge(part)
+    envolvidas = HoursBucket()
+    envolvidas.merge(total)
+    envolvidas.merge(outside)
+
+    base: dict[str, Any] = {
+        "cards": len(items),
+        "pessoas": len({row["employee_id"] for row in items}),
+        "atendimentos_elegiveis": eligible_count,
+        "horas_fonte": "sgt_producao_apropriada" if hours_available else None,
+        "regra_horas": (
+            "horas_apropriadas_total = soma dos cards = responsável + participante; "
+            "horas_fora_dos_cards = lançamentos do escopo de pessoas sem card visível."
+        ),
+    }
+    if not hours_available:
+        base.update(
+            {
+                "horas_apropriadas_total": None,
+                "horas_status": "unavailable",
+                "horas_responsavel_total": None,
+                "horas_participante_total": None,
+                "horas_fora_dos_cards": None,
+                "horas_envolvidas_escopo": None,
+                "lancamentos_contabilizados": 0,
+            }
+        )
+        return base
+    horas_total, status = total.value_status()
+    fora, _ = outside.value_status()
+    escopo, _ = envolvidas.value_status()
+    base.update(
+        {
+            "horas_apropriadas_total": horas_total,
+            "horas_status": status,
+            "horas_responsavel_total": resp.amount() if total.lancamentos else None,
+            "horas_participante_total": part.amount() if total.lancamentos else None,
+            "horas_fora_dos_cards": fora if fora is not None else 0.0,
+            "horas_envolvidas_escopo": escopo,
+            "lancamentos_contabilizados": total.lancamentos,
+            "lancamentos_fora_dos_cards": outside.lancamentos,
+        }
+    )
+    return base

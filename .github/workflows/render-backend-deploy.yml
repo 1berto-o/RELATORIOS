@@ -1,5 +1,9 @@
 name: Deploy backend (Render)
 
+# Único mecanismo de deploy automático do backend (auto-deploy do Render desligado).
+# O deploy só é disparado se a suíte de testes — incluindo a proteção das rotas
+# administrativas e a persistência PostgreSQL — passar para o commit.
+
 on:
   workflow_dispatch:
   push:
@@ -8,14 +12,25 @@ on:
       - "backend/**"
       - "render.yaml"
       - ".github/workflows/render-backend-deploy.yml"
+      - ".github/workflows/security-gate.yml"
 
 concurrency:
   group: render-gestor-bp-api
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
+  security-gate:
+    uses: ./.github/workflows/security-gate.yml
+
   trigger-deploy:
+    needs: security-gate
     runs-on: ubuntu-latest
+    # Com RENDER_API_KEY somente neste environment (e não no repositório), workflows
+    # antigos restaurados por uma reversão não conseguem disparar deploy.
+    environment: production
     steps:
       - name: Trigger Render deploy for gestor-bp-api
         env:
@@ -31,14 +46,13 @@ jobs:
             -H "Content-Type: application/json" \
             -H "Accept: application/json" \
             "https://api.render.com/v1/services/srv-dcc926m8bjmc73dqa260/deploys" \
-            -d '{}')
-          echo "$resp"
+            -d "{\"commitId\": \"${GITHUB_SHA}\"}")
           deploy_id=$(echo "$resp" | python -c "import json,sys; print(json.load(sys.stdin).get('id',''))")
           if [ -z "$deploy_id" ]; then
             echo "::error::Resposta sem deploy id"
             exit 1
           fi
-          echo "deploy_id=$deploy_id"
+          echo "deploy_id=$deploy_id commit=${GITHUB_SHA}"
           for i in $(seq 1 60); do
             status=$(curl -fsS \
               -H "Authorization: Bearer ${RENDER_API_KEY}" \
@@ -49,7 +63,7 @@ jobs:
             if [ "$status" = "live" ]; then
               exit 0
             fi
-            if [ "$status" = "build_failed" ] || [ "$status" = "update_failed" ] || [ "$status" = "canceled" ]; then
+            if [ "$status" = "build_failed" ] || [ "$status" = "update_failed" ] || [ "$status" = "canceled" ] || [ "$status" = "deactivated" ]; then
               echo "::error::Deploy falhou: $status"
               exit 1
             fi
@@ -57,3 +71,22 @@ jobs:
           done
           echo "::error::Timeout aguardando deploy live"
           exit 1
+
+  smoke-test:
+    needs: trigger-deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rotas administrativas recusam acesso sem segredo
+        run: |
+          set -euo pipefail
+          api="https://gestor-bp-api.onrender.com/api"
+          curl -fsS --retry 5 --retry-delay 10 "$api/health/live" > /dev/null
+          for route in "POST /admin/sync/sgt" "POST /sync/sgt" "DELETE /admin/data" "DELETE /data" "GET /admin/runs"; do
+            method=${route%% *}; path=${route#* }
+            code=$(curl -s -o /dev/null -w "%{http_code}" -X "$method" "$api$path")
+            echo "$method $path -> $code"
+            if [ "$code" != "401" ] && [ "$code" != "503" ]; then
+              echo "::error::Rota administrativa sem proteção após o deploy: $method $path ($code)"
+              exit 1
+            fi
+          done

@@ -1,0 +1,54 @@
+name: Security gate
+
+# Check a exigir na branch main (branch protection ou ruleset): "security-gate".
+# Sem filtro de caminhos, para que todo PR reporte o check. Um PR que remova este workflow
+# deixa de reportá-lo e não pode ser integrado enquanto o check for obrigatório.
+# Também é chamado pelo workflow de deploy antes de qualquer implantação.
+
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security-gate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: gestor_ci
+          POSTGRES_PASSWORD: gestor_ci_only
+          POSTGRES_DB: gestor_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gestor_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Banco descartável do próprio job; nenhum segredo de produção é usado.
+      TEST_DATABASE_URL: postgresql://gestor_ci:gestor_ci_only@127.0.0.1:5432/gestor_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install
+        working-directory: backend
+        run: pip install -r requirements.txt
+      - name: Verificação de inicialização (mesma do Start Command do Render)
+        working-directory: backend
+        run: python -m app.security_check
+      - name: Proteção administrativa e reversão segura
+        working-directory: backend
+        run: python -m pytest -q -p no:cacheprovider tests/test_admin_security.py tests/test_rollback_safety.py
+      - name: Suíte completa (inclui persistência PostgreSQL)
+        working-directory: backend
+        run: python -m pytest -q -p no:cacheprovider

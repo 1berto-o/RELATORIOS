@@ -14,7 +14,8 @@ services:
     build:
       context: ./backend
     environment:
-      DATABASE_URL: postgresql+psycopg2://gestor:gestor@db:5432/gestor_bp
+      # Banco local descartável do compose (credencial apenas de desenvolvimento).
+      DATABASE_URL: postgresql://gestor:gestor@db:5432/gestor_bp
       ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-dev-admin-token-change-me}
       CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173
       UPLOAD_DIR: /app/uploads

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchConsultantCards,
   fetchEmpresas,
@@ -7,9 +7,6 @@ import {
   fetchGrupos,
   fetchProdutos,
   fetchStatus,
-  importExcel,
-  syncSgt,
-  waitForSgtSync,
   type AtendimentoPrazo,
   type ConsultantCard,
   type ConsultantCardsSummary,
@@ -35,6 +32,9 @@ import {
 import "./styles.css";
 
 type Screen = "funcionarios" | "empresas";
+type View = "consulta" | "indicadores";
+
+const Indicators = lazy(() => import("./Indicators"));
 
 function formatDateLabel(value: string | null | undefined): string {
   if (!value) return "—";
@@ -196,7 +196,14 @@ function AttendanceBlock({
             </div>
             <div>
               <span className="meta-label">Consumidas</span>
-              <span className="meta-value">
+              <span
+                className="meta-value"
+                title={
+                  horas.horas_responsavel != null || horas.horas_participantes != null
+                    ? `Responsável: ${formatHorasApropriadas(horas.horas_responsavel ?? 0)} h · Participantes: ${formatHorasApropriadas(horas.horas_participantes ?? 0)} h`
+                    : undefined
+                }
+              >
                 {horas.horas_consumidas != null
                   ? `${formatHoursValue(horas.horas_consumidas)} h`
                   : "—"}
@@ -252,7 +259,9 @@ function AttendanceBlock({
       </div>
       {a.participantes && a.participantes.length > 0 ? (
         <p className="participantes-line">
-          Também registraram horas: {a.participantes.map((p) => p.nome).join(", ")}
+          Também registraram horas
+          {horas?.horas_participantes ? ` (${formatHorasApropriadas(horas.horas_participantes)} h)` : ""}:{" "}
+          {a.participantes.map((p) => p.nome).join(", ")}
         </p>
       ) : null}
     </div>
@@ -556,8 +565,8 @@ function EmployeeFilter({
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("funcionarios");
+  const [view, setView] = useState<View>("consulta");
   const [loaded, setLoaded] = useState(false);
-  const [sgtConfigured, setSgtConfigured] = useState(false);
   const [sourceKind, setSourceKind] = useState<string | null>(null);
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -578,12 +587,9 @@ export default function App() {
   const [empresas, setEmpresas] = useState<EmpresaCard[]>([]);
   const [todayIso, setTodayIso] = useState(() => todaySaoPauloIso());
   const [busy, setBusy] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [syncing, setSyncing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unclassifiedCount, setUnclassifiedCount] = useState(0);
-  const fileRef = useRef<HTMLInputElement>(null);
   const selectionBootstrapped = useRef(false);
 
   useEffect(() => {
@@ -766,7 +772,6 @@ export default function App() {
     try {
       const st = await fetchStatus();
       setLoaded(st.loaded);
-      setSgtConfigured(Boolean(st.sgt_configured));
       setSourceKind(st.source_kind ?? null);
       setSyncedAt(st.synced_at ?? null);
     } catch {
@@ -922,95 +927,6 @@ export default function App() {
     };
   }, [screen, selectedFunc, employeeViewScope, filtersReady, query, viewSegmentProductId]);
 
-  async function onPickFile(file: File | undefined) {
-    if (!file) return;
-    if (!file.name.toLowerCase().endsWith(".xlsx")) {
-      setError("Envie um arquivo no formato .xlsx.");
-      if (fileRef.current) fileRef.current.value = "";
-      return;
-    }
-    if (loaded) {
-      const ok = window.confirm(
-        "Já existem dados carregados. A nova importação substituirá todos os dados atuais. Continuar?"
-      );
-      if (!ok) {
-        if (fileRef.current) fileRef.current.value = "";
-        return;
-      }
-    }
-    setImporting(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const result = await importExcel(file);
-      setMessage(result.message);
-      setLoaded(true);
-      setSourceKind(result.source_kind ?? "excel");
-      setSyncedAt(null);
-      setScreen("funcionarios");
-      setSelectedFunc(null);
-      setEmpresas([]);
-      setQuery("");
-      selectionBootstrapped.current = false;
-      const boot = await loadFilters(true);
-      await refreshCatalog();
-      await refreshFuncionarios(
-        undefined,
-        boot.productInitial ?? undefined,
-        boot.groupInitial ?? undefined
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro na importação.");
-    } finally {
-      setImporting(false);
-      if (fileRef.current) fileRef.current.value = "";
-    }
-  }
-
-  async function onSyncSgt() {
-    if (loaded) {
-      const ok = window.confirm(
-        "A sincronização com o SGT substituirá os dados atuais em memória. Continuar?"
-      );
-      if (!ok) return;
-    }
-    setSyncing(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const accepted = await syncSgt();
-      setMessage(accepted.message);
-      const finalStatus = await waitForSgtSync((st) => {
-        if (st.sync_progress) {
-          setMessage(`Sincronizando SGT… ${st.sync_progress}`);
-        }
-      });
-      setMessage("Sincronização SGT concluída. Os dados anteriores foram substituídos.");
-      setLoaded(true);
-      setSourceKind(finalStatus.source_kind ?? "sgt");
-      setSyncedAt(finalStatus.synced_at ?? null);
-      setSgtConfigured(Boolean(finalStatus.sgt_configured));
-      setScreen("funcionarios");
-      setSelectedFunc(null);
-      setEmpresas([]);
-      setQuery("");
-      selectionBootstrapped.current = false;
-      const boot = await loadFilters(true);
-      await refreshCatalog();
-      await refreshFuncionarios(
-        undefined,
-        boot.productInitial ?? undefined,
-        boot.groupInitial ?? undefined
-      );
-      await refreshStatus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro na sincronização SGT.");
-      await refreshStatus();
-    } finally {
-      setSyncing(false);
-    }
-  }
-
   async function openFuncionario(f: Funcionario, segmentProductId?: string | null) {
     setBusy(true);
     setError(null);
@@ -1079,6 +995,17 @@ export default function App() {
 
   function clearNameQuery() {
     setQuery("");
+  }
+
+  function openFromIndicators(employeeId: string, nome: string, atendimentoId?: string) {
+    setView("consulta");
+    setMessage(null);
+    setQuery(atendimentoId ?? "");
+    void openFuncionario({ id: employeeId, nome, empresas_count: 0, sem_consultor: false });
+  }
+
+  function filterGroupFromIndicators(groupId: string) {
+    void onGroupsChange([groupId]);
   }
 
   async function clearAllFilters() {
@@ -1195,41 +1122,34 @@ export default function App() {
             </p>
           ) : null}
         </div>
-        <div className="import-block">
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".xlsx"
-            className="file-input"
-            onChange={(e) => void onPickFile(e.target.files?.[0])}
-          />
-          <div className="action-row">
-            <button
-              type="button"
-              className="btn-import"
-              disabled={importing || syncing}
-              onClick={() => fileRef.current?.click()}
-            >
-              {importing ? "Importando…" : "Importar planilha Excel"}
-            </button>
-            <button
-              type="button"
-              className="btn-sync"
-              disabled={syncing || importing || !sgtConfigured}
-              title={
-                sgtConfigured
-                  ? "Sincronizar atendimentos e consultores a partir do SGT"
-                  : "Integração SGT não configurada no servidor"
-              }
-              onClick={() => void onSyncSgt()}
-            >
-              {syncing ? "Sincronizando SGT…" : "Sincronizar SGT"}
-            </button>
-          </div>
-        </div>
+        <nav className="view-nav" aria-label="Áreas do sistema">
+          <button
+            type="button"
+            className={view === "consulta" ? "active" : ""}
+            aria-current={view === "consulta" ? "page" : undefined}
+            onClick={() => setView("consulta")}
+          >
+            Consultores
+          </button>
+          <button
+            type="button"
+            className={view === "indicadores" ? "active" : ""}
+            aria-current={view === "indicadores" ? "page" : undefined}
+            onClick={() => setView("indicadores")}
+          >
+            Indicadores
+          </button>
+        </nav>
       </header>
 
       <main className="main">
+        {view === "indicadores" ? (
+          <div className="screen-head">
+            <div className="screen-titles">
+              <h1>Indicadores gerenciais</h1>
+            </div>
+          </div>
+        ) : (
         <div className="screen-head">
           {screen === "empresas" ? (
             <button type="button" className="btn-back" onClick={goBack}>
@@ -1258,10 +1178,11 @@ export default function App() {
             ) : null}
           </div>
         </div>
+        )}
 
         {message ? <div className="banner ok">{message}</div> : null}
         {error ? <div className="banner err">{error}</div> : null}
-        {busy && !importing && !syncing ? <div className="banner info">Carregando…</div> : null}
+        {busy && view === "consulta" ? <div className="banner info">Carregando…</div> : null}
 
         {loaded && groups.length > 0 ? (
           <div className="filter-bar">
@@ -1272,7 +1193,6 @@ export default function App() {
                 items={groups}
                 selectedIds={selectedGroupIds}
                 onChange={onGroupsChange}
-                disabled={importing || syncing}
                 emptySearchLabel="Nenhum grupo encontrado para esta pesquisa."
                 searchPlaceholder="Pesquisar grupo de serviço..."
               />
@@ -1283,20 +1203,23 @@ export default function App() {
                   items={productsInScope}
                   selectedIds={scopedProductIds}
                   onChange={onProjectsChange}
-                  disabled={importing || syncing}
                   emptySearchLabel="Nenhum projeto encontrado para esta pesquisa."
                   searchPlaceholder="Pesquisar projeto ou grupo..."
                   showProjectGroupLabels
                 />
               ) : null}
+              {view === "consulta" ? (
               <EmployeeFilter
                 key={`employee-${filterUiKey}`}
                 employees={employeeCatalog}
                 selectedId={selectedEmployeeId}
                 onChange={(employee) => void onSelectEmployee(employee)}
-                disabled={importing || syncing || !loaded}
+                disabled={!loaded}
               />
+              ) : null}
             </div>
+            {view === "consulta" ? (
+            <>
             <div className="name-search-row">
               <input
                 className="search name-search-input"
@@ -1305,13 +1228,12 @@ export default function App() {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 aria-label="Pesquisar por nome de responsável, empresa ou atendimento"
-                disabled={importing || syncing}
               />
               <button
                 type="button"
                 className="btn-clear-search"
                 onClick={clearNameQuery}
-                disabled={!query.trim() || importing || syncing}
+                disabled={!query.trim()}
                 title="Limpa apenas o texto da pesquisa"
               >
                 Limpar pesquisa
@@ -1320,7 +1242,7 @@ export default function App() {
                 type="button"
                 className="btn-clear-filters"
                 onClick={() => void clearAllFilters()}
-                disabled={filtersAtDefault || importing || syncing}
+                disabled={filtersAtDefault}
                 title="Restaura grupos e projetos padrão e limpa a pesquisa"
               >
                 Limpar filtros
@@ -1348,7 +1270,14 @@ export default function App() {
                 <span>0 sem classificação</span>
               )}
               {cardsSummary?.horas_apropriadas_total != null ? (
-                <span className="manager-strip-hours">
+                <span
+                  className="manager-strip-hours"
+                  title={`Soma dos cards · responsável: ${formatHorasApropriadas(cardsSummary.horas_responsavel_total ?? null)} h · participante: ${formatHorasApropriadas(cardsSummary.horas_participante_total ?? null)} h${
+                    cardsSummary.horas_fora_dos_cards
+                      ? ` · fora dos cards: ${formatHorasApropriadas(cardsSummary.horas_fora_dos_cards)} h`
+                      : ""
+                  }`}
+                >
                   {formatHorasApropriadas(cardsSummary.horas_apropriadas_total)} h no escopo
                   {cardsSummary.horas_status === "partial" ? " · parcial" : ""}
                 </span>
@@ -1386,7 +1315,6 @@ export default function App() {
                               className={`project-chip${active ? " active" : ""}${
                                 p.multi_grupo ? " multi" : ""
                               }`}
-                              disabled={importing || syncing}
                               title={
                                 p.multi_grupo
                                   ? "Projeto associado a mais de um grupo oficial"
@@ -1405,20 +1333,31 @@ export default function App() {
                 ))}
               </div>
             ) : null}
+            </>
+            ) : null}
           </div>
         ) : null}
 
-        {screen === "funcionarios" ? (
+        {view === "indicadores" ? (
+          <Suspense fallback={<div className="banner info">Carregando indicadores…</div>}>
+            <Indicators
+              groupIds={selectedGroupIds}
+              productIds={scopedProductIds}
+              onFilterGroup={filterGroupFromIndicators}
+              onFilterProject={selectProjectChip}
+              onOpenEmployee={openFromIndicators}
+            />
+          </Suspense>
+        ) : null}
+
+        {view === "consulta" && screen === "funcionarios" ? (
           <section className="panel plain">
             {!loaded ? (
               <div className="empty">
-                <p>Não há dados carregados na memória da API.</p>
+                <p>Ainda não há dados disponíveis para consulta.</p>
                 <p>
-                  Sincronize com o SGT ou importe um arquivo Excel (.xlsx) para consultar os
-                  funcionários e empresas em execução.
-                </p>
-                <p className="empty-note">
-                  Após reinícios do servidor, é necessário sincronizar ou importar novamente.
+                  Os dados são atualizados pela equipe responsável a partir do SGT. Tente
+                  novamente em alguns instantes.
                 </p>
               </div>
             ) : (
@@ -1500,9 +1439,15 @@ export default function App() {
                             {hoursLabel ? (
                               <span
                                 className="consultant-metric consultant-metric-hours"
-                                title="Horas apropriadas no filtro atual (não é meta do atendimento)"
+                                title={`Horas apropriadas no filtro atual (não é meta do atendimento) · como responsável: ${formatHorasApropriadas(card.horas_responsavel ?? null)} h · como participante: ${formatHorasApropriadas(card.horas_participante ?? null)} h`}
                               >
                                 <strong>{hoursLabel}</strong>
+                                {card.horas_participante ? (
+                                  <span className="consultant-metric-muted">
+                                    {formatHorasApropriadas(card.horas_responsavel ?? 0)} resp. ·{" "}
+                                    {formatHorasApropriadas(card.horas_participante)} part.
+                                  </span>
+                                ) : null}
                               </span>
                             ) : (
                               <span className="consultant-metric consultant-metric-muted">
@@ -1528,7 +1473,7 @@ export default function App() {
           </section>
         ) : null}
 
-        {screen === "empresas" ? (
+        {view === "consulta" && screen === "empresas" ? (
           <section className="panel plain">
             <div className="toolbar">
               <p className="count">

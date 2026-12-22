@@ -25,9 +25,13 @@ def test_app_tsx_without_redundant_copy():
     assert "project-chip" in content
     assert 'Empresas em execução"' not in content
     assert ">Empresas em execução<" not in content
-    assert "Importar planilha Excel" in content
+    # Operações administrativas saíram da interface pública (ferramenta administrativa local).
+    assert "Importar planilha Excel" not in content
+    assert "Sincronizar SGT" not in content
+    assert "importExcel" not in content and "syncSgt" not in content
+    assert "Após reinícios do servidor" not in content
     assert "empresas_count" in content
-    assert "Sincronizar SGT" in content
+    assert "horas_responsavel" in content and "horas_participante" in content
     assert "formatCnpj" in content
     assert "company-cnpj" in content
     assert 'label="Projetos"' in content

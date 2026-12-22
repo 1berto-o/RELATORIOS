@@ -36,30 +36,6 @@ async function parseError(res: Response): Promise<string> {
   return typeof detail === "string" ? detail : JSON.stringify(detail);
 }
 
-/** Acorda a API no Render Free antes de uploads longos. */
-export async function ensureApiAwake(): Promise<void> {
-  if (!API_BASE) {
-    throw new Error(
-      "API não configurada. Defina VITE_API_BASE_URL no build (URL do backend incluindo /api)."
-    );
-  }
-  const waitsMs = [0, 2000, 3000, 5000, 8000, 12000];
-  let lastErr: unknown;
-  for (const wait of waitsMs) {
-    if (wait > 0) {
-      await new Promise((resolve) => window.setTimeout(resolve, wait));
-    }
-    try {
-      const res = await fetch(`${API_BASE}/health`, { method: "GET", cache: "no-store" });
-      if (res.ok) return;
-      lastErr = new Error(`Health HTTP ${res.status}`);
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  throw networkErrorMessage(lastErr);
-}
-
 function withFilterQuery(
   path: string,
   opts?: { productIds?: string[] | null; groupIds?: string[] | null }
@@ -121,8 +97,11 @@ export type Funcionario = {
 export type CargaDiaria = {
   data: string;
   horas: number | null;
+  horas_responsavel?: number | null;
+  horas_participante?: number | null;
   situacao: "normal" | "atencao" | "excesso" | "sem_lancamentos";
   label: string;
+  escopo?: "global";
 };
 
 export type ConsultantCard = {
@@ -143,6 +122,9 @@ export type ConsultantCard = {
   empresas_count: number;
   horas_apropriadas: number | null;
   horas_status: string;
+  horas_responsavel?: number | null;
+  horas_participante?: number | null;
+  horas_total_envolvido?: number | null;
   horas_fonte?: string | null;
   carga_diaria?: CargaDiaria | null;
 };
@@ -153,6 +135,9 @@ export type ConsultantCardsSummary = {
   atendimentos_elegiveis: number;
   horas_apropriadas_total: number | null;
   horas_status: string;
+  horas_responsavel_total?: number | null;
+  horas_participante_total?: number | null;
+  horas_fora_dos_cards?: number | null;
   horas_fonte?: string | null;
   lancamentos_contabilizados: number;
 };
@@ -259,6 +244,8 @@ export type AtendimentoHoras = {
   horas_status?: string;
   horas_fonte?: string | null;
   porte_pendente?: boolean;
+  horas_responsavel?: number | null;
+  horas_participantes?: number | null;
   meta_regra?: {
     micro: number;
     pequena: number;
@@ -359,6 +346,208 @@ export const fetchFuncionarios = (
   }>(withFilterQuery(base, { productIds, groupIds }));
 };
 
+export type IndPrazo = {
+  no_prazo: number;
+  proximo: number;
+  atrasado: number;
+  sem_data: number;
+  porte_pendente: number;
+  calculaveis: number;
+  pct_dentro_prazo: number | null;
+  pct_atrasado: number | null;
+};
+
+export type IndMeta = {
+  dentro: number;
+  proximo: number;
+  na_meta: number;
+  excedido: number;
+  sem_apropriacao: number;
+  porte_pendente: number;
+  indisponivel: number;
+  avaliaveis: number;
+  pct_dentro_meta: number | null;
+};
+
+export type IndAgg = {
+  atendimentos: number;
+  empresas: number;
+  responsaveis: number;
+  prazo: IndPrazo;
+  meta: IndMeta;
+  horas_periodo: number | null;
+  horas_status: string;
+  lancamentos: number;
+  horas_acumuladas: number | null;
+  horas_previstas: number;
+};
+
+export type IndCarga =
+  | { disponivel: false }
+  | {
+      disponivel: true;
+      dias_com_apropriacao: number;
+      horas: number;
+      media_dia_com_apropriacao: number | null;
+      max_dia: { data: string; horas: number } | null;
+      dias_normal: number;
+      dias_atencao: number;
+      dias_excesso: number;
+    };
+
+export type IndHoras = {
+  horas_responsavel: number | null;
+  horas_participante: number | null;
+  horas_total: number | null;
+  horas_status: string;
+  lancamentos: number;
+};
+
+export type IndFuncionario = IndHoras & {
+  employee_id: string;
+  nome: string;
+  atendimentos_responsavel: number;
+  empresas_responsavel: number;
+  prazo: IndPrazo;
+  meta: IndMeta;
+  carga: IndCarga;
+};
+
+export type IndGrupo = IndAgg & {
+  id: string;
+  nome: string;
+  papel: string;
+  parent_id: string | null;
+  selecionado?: boolean;
+};
+export type IndProjeto = IndAgg & { id: string | null; nome: string; grupo_ids: string[] };
+
+export type IndAtendimento = {
+  atendimento_id: string;
+  titulo: string | null;
+  status: string | null;
+  empresa: string;
+  porte: string | null;
+  produto_id: string | null;
+  produto_nome: string | null;
+  grupo_ids: string[];
+  responsavel_id: string | null;
+  responsavel_nome: string | null;
+  prazo_situacao: "no_prazo" | "proximo" | "atrasado" | "sem_data" | "porte_pendente";
+  data_execucao: string | null;
+  data_final_prevista: string | null;
+  dias_restantes: number | null;
+  meta_situacao: string;
+  horas_previstas: number | null;
+  horas_consumidas: number | null;
+  percentual_consumido: number | null;
+  horas_periodo: number | null;
+};
+
+export type IndEvolucaoPonto = {
+  periodo: string;
+  rotulo: string;
+  horas: number;
+  horas_responsavel: number;
+  horas_participante: number;
+  lancamentos: number;
+  atendimentos_com_apropriacao: number;
+  parcial?: boolean;
+};
+
+export type IndEvolucao = { granularidade: "dia" | "semana" | "mes" | null; serie: IndEvolucaoPonto[] };
+
+type IndComum = {
+  loaded: boolean;
+  source_kind: string | null;
+  synced_at: string | null;
+  referencia: string;
+  periodo: { inicio: string | null; fim: string | null };
+  disponibilidade: {
+    horas: boolean;
+    carga_diaria: boolean;
+    carga_diaria_desde: string | null;
+    carga_diaria_inicio_efetivo: string | null;
+    carga_diaria_fim_efetivo: string | null;
+    status_carregados: Array<{ status: string; atendimentos: number }>;
+    concluidos_disponiveis: boolean;
+  };
+  observacoes: string[];
+};
+
+export type IndicadoresResp = IndComum & {
+  geral: IndAgg & {
+    horas_responsavel: number | null;
+    horas_participante: number | null;
+    horas_nao_mapeadas: number | null;
+    lancamentos_sem_horas: number;
+    lancamentos_sem_data: number;
+    sem_consultor: number;
+    funcionarios: number;
+    dias_atencao: number;
+    dias_excesso: number;
+  };
+  evolucao: IndEvolucao;
+  grupos: IndGrupo[];
+  projetos: IndProjeto[];
+  funcionarios: IndFuncionario[];
+  atencao: {
+    atrasados_total: number;
+    atrasados: IndAtendimento[];
+    metas_excedidas_total: number;
+    metas_excedidas: IndAtendimento[];
+    excesso_carga_total: number;
+    excesso_carga: Array<{ employee_id: string; nome: string; data: string; horas: number }>;
+  };
+};
+
+export type IndFuncionarioDetalhe = IndComum &
+  IndHoras & {
+    employee_id: string;
+    nome: string;
+    atendimentos_responsavel: number;
+    prazo: IndPrazo;
+    meta: IndMeta;
+    carga: IndCarga;
+    carga_serie: Array<{
+      data: string;
+      horas: number;
+      horas_responsavel: number;
+      horas_participante: number;
+      situacao: "normal" | "atencao" | "excesso";
+    }>;
+    evolucao: IndEvolucao;
+    atendimentos_total: number;
+    atendimentos: IndAtendimento[];
+  };
+
+export type IndFiltro = {
+  productIds: string[] | null;
+  groupIds: string[] | null;
+  inicio: string | null;
+  fim: string | null;
+};
+
+function indicadoresPath(path: string, f: IndFiltro): string {
+  const qs = new URLSearchParams();
+  if (f.inicio) qs.set("inicio", f.inicio);
+  if (f.fim) qs.set("fim", f.fim);
+  const encoded = qs.toString();
+  return withFilterQuery(encoded ? `${path}?${encoded}` : path, {
+    productIds: f.productIds,
+    groupIds: f.groupIds,
+  });
+}
+
+export const fetchIndicadores = (f: IndFiltro, init?: RequestInit) =>
+  api<IndicadoresResp>(indicadoresPath("/indicadores", f), init);
+
+export const fetchIndicadoresFuncionario = (employeeId: string, f: IndFiltro, init?: RequestInit) =>
+  api<IndFuncionarioDetalhe>(
+    indicadoresPath(`/indicadores/funcionarios/${encodeURIComponent(employeeId)}`, f),
+    init
+  );
+
 export const fetchEmpresas = (
   employeeId: string,
   productIds?: string[] | null,
@@ -375,61 +564,3 @@ export const fetchEmpresas = (
     })
   );
 };
-
-export async function importExcel(file: File) {
-  await ensureApiAwake();
-  const form = new FormData();
-  form.append("file", file, file.name);
-  return api<{
-    ok: boolean;
-    message: string;
-    source_filename: string;
-    source_kind?: string;
-    stats: Record<string, number>;
-  }>("/import", { method: "POST", body: form });
-}
-
-export async function syncSgt() {
-  await ensureApiAwake();
-  return api<{
-    ok: boolean;
-    accepted?: boolean;
-    message: string;
-    source_filename?: string;
-    source_kind?: string;
-    synced_at?: string | null;
-    stats?: Record<string, number>;
-    sync_running?: boolean;
-    sync_progress?: string | null;
-  }>("/sync/sgt", { method: "POST" });
-}
-
-/** Aguarda conclusão da sincronização em background, com progresso opcional. */
-export async function waitForSgtSync(
-  onProgress?: (status: StatusResp) => void,
-  { timeoutMs = 15 * 60 * 1000, intervalMs = 2000 }: { timeoutMs?: number; intervalMs?: number } = {}
-): Promise<StatusResp> {
-  const started = Date.now();
-  let last: StatusResp | null = null;
-  while (Date.now() - started < timeoutMs) {
-    last = await fetchStatus();
-    onProgress?.(last);
-    if (!last.sync_running) {
-      if (last.sync_last_error) {
-        throw new Error(last.sync_last_error);
-      }
-      if (!last.loaded || last.source_kind !== "sgt") {
-        throw new Error(
-          last.sync_last_error || "A sincronização SGT terminou sem carregar dados."
-        );
-      }
-      return last;
-    }
-    await new Promise((resolve) => window.setTimeout(resolve, intervalMs));
-  }
-  throw new Error(
-    last?.sync_progress
-      ? `Tempo esgotado aguardando a sincronização SGT. Último progresso: ${last.sync_progress}`
-      : "Tempo esgotado aguardando a sincronização SGT."
-  );
-}

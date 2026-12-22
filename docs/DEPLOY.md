@@ -1,18 +1,22 @@
 # Implantação do GESTOR B+P (Cloudflare Workers + Render)
 
-Documento oficial de publicação. **A aplicação não exige autenticação.**
+Documento oficial de publicação. **A consulta não exige login.**
 
-Qualquer pessoa com acesso às URLs poderá consultar os dados carregados e enviar planilhas Excel.
+Qualquer pessoa com acesso às URLs pode consultar os dados. Sincronização, importação,
+limpeza, backup e restauração exigem o segredo administrativo `ADMIN_API_TOKEN` e são
+executados pela ferramenta local `tools/gestor_admin.py` (ver `docs/PERSISTENCIA_E_BACKUP.md`).
 
 ## 1. Arquitetura
 
 | Camada | Plataforma | Função |
 |--------|------------|--------|
 | Frontend | Cloudflare Workers (Static Assets) | Site estático React/Vite |
-| Backend | Render (Web Service) | API FastAPI em memória |
+| Backend | Render (Web Service, Free) | API FastAPI; memória = cache do snapshot ativo |
+| Banco | Neon PostgreSQL (Free, conexão direta) | Snapshots versionados (fonte dos dados) |
 | Código | GitHub | Repositório |
 
-Não há banco de dados. A planilha fica só na memória do processo da API.
+Produção exige `DATABASE_URL`. Sem ela a API opera em modo memória, previsto apenas para
+desenvolvimento e testes (dados perdidos a cada reinício). Reversões: `docs/ROLLBACK.md`.
 
 ## 2. Fluxo único de publicação do frontend (obrigatório)
 
@@ -89,7 +93,8 @@ URL: `https://relatorios.humbertobezerradeoliveira.workers.dev`
 | Root Directory | `backend` |
 | Build Command | `pip install -r requirements.txt` |
 | Start Command | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
-| Health Check Path | `/api/health` |
+| Health Check Path | `/api/health/live` (não consulta o banco) |
+| Auto-Deploy | **Off** (deploy somente pelo workflow com gate, seção 6.1) |
 
 Variáveis:
 
@@ -104,6 +109,13 @@ Variáveis:
 | `SGT_API_BASE_URL` | Não | padrão `https://api.sgt.isitics.com` |
 | `SGT_HTTP_TIMEOUT` | Não | padrão `45` |
 | `SGT_PAGE_LIMIT` | Não | padrão `100` |
+| `ADMIN_API_TOKEN` | Para operações administrativas | ≥ 32 caracteres; sem ele toda rota administrativa responde 503 |
+| `DATABASE_URL` | Sim (produção) | connection string **direta** do Neon (host sem `-pooler`; a pooled é incompatível), somente no painel do Render |
+| `DB_POOL_MAX_SIZE` | Não | padrão `4` |
+| `DB_SNAPSHOT_RETENTION` | Não | snapshots concluídos mantidos (padrão `3`) |
+| `PERSISTENCE_READ_ONLY` | Não | `true` = contingência: lê o snapshot ativo e bloqueia gravações (`docs/ROLLBACK.md`) |
+| `DB_HEALTH_TIMEOUT` / `DB_HEALTH_CACHE_SECONDS` | Não | verificação do banco em `/api/health` (padrões `5` e `30`) |
+| `ADMIN_CLIENT_IP_HEADER` / `ADMIN_TRUSTED_PROXY_HOPS` | Não | origem do cliente no limite de tentativas (padrões `cf-connecting-ip` e `0`; não alterar no Render) |
 
 Alternativa: blueprint `render.yaml` na raiz.
 
@@ -113,23 +125,70 @@ Alternativa: blueprint `render.yaml` na raiz.
 - Credenciais de cookies **não** são usadas.
 - CORS restringe origens do browser; **não** substitui autenticação.
 
+## 5.1 Limite de tentativas administrativas
+
+- 10 tentativas **inválidas** em 5 minutos fazem as tentativas inválidas seguintes daquela
+  origem receberem HTTP 429 (`Retry-After`) enquanto continuarem; o bloqueio termina 5 minutos
+  após cessarem.
+- O segredo correto **nunca é bloqueado** e zera o contador da origem: terceiros que
+  compartilham a origem (mesma rede/NAT, origem não identificada) não impedem o administrador.
+- Consequência: a resistência a força bruta vem do segredo, não do limite. `ADMIN_API_TOKEN`
+  exige ≥ 32 caracteres e ≥ 10 distintos e deve ser gerado com `secrets.token_urlsafe(48)`
+  (≈ 384 bits). O limite reduz ruído e registra tentativas, sem ser a barreira principal.
+- Origem da tentativa:
+  1. `CF-Connecting-IP`, aceito uma única vez e com IP válido. Na entrada pública do Render a
+     Cloudflare o define e recusa requisições que já o tragam (HTTP 403, erro 1000:
+     documentação da Cloudflare/Render, confirmado em teste contra `onrender.com`).
+  2. `X-Forwarded-For` é ignorado (`ADMIN_TRUSTED_PROXY_HOPS=0`): a Cloudflare acrescenta ao
+     valor enviado pelo cliente (entradas à esquerda são forjáveis) e o Render não documenta
+     se/como o seu balanceador altera a cadeia. Valor > 0 só para implantação própria com
+     proxies conhecidos.
+  3. Sem cabeçalho válido: endereço da conexão (no Render, o proxy; chave compartilhada).
+  IPv6 é agrupado por prefixo /64; IPv4 mapeado em IPv6 equivale ao IPv4.
+- Condição da confiança no `CF-Connecting-IP`: tráfego pela entrada pública. A rede privada do
+  Render contorna a Cloudflare, mas serviços web Free não recebem tráfego privado; ao mudar
+  de plano ou adicionar serviços no mesmo workspace/região, reavaliar.
+- Requisições do frontend e diretas ao `onrender.com` seguem o mesmo caminho: o frontend é
+  estático (sem Worker intermediário) e o navegador chama `onrender.com` diretamente.
+
 ## 6. Testar
 
 1. Abrir o Worker — deve ir direto à interface (sem login).
-2. `GET /api/health` → `{"status":"ok","api_build":"…"}`.
+2. `GET /api/health/live` → `{"status":"ok","api_build":"…"}`; `GET /api/health` →
+   `banco_configurado=true`, `banco_ok=true` (campos em `docs/PERSISTENCIA_E_BACKUP.md`, seção 3).
 3. `GET /api/meta` → `features.funcionarios_cards` e `funcionarios_catalogo` em `true`.
 4. `GET /api/funcionarios/cards` e `/api/funcionarios/catalogo` → **200** (não 404).
+5. `GET /api/indicadores` → **200**; `features.indicadores_gerenciais=true` em `/api/meta`.
 
-Após deploy que reinicia o serviço, executar **Sincronizar SGT** na UI (ou `POST /api/sync/sgt`) para repopular `production_launches` e horas/carga diária.
+Com `DATABASE_URL` configurado, o snapshot ativo é recarregado do PostgreSQL após cada
+reinício; não é necessário sincronizar de novo. A sincronização é feita com
+`python tools/gestor_admin.py sync --wait`.
 
 ## 6.1 Automação GitHub → Render (recomendado)
 
 Workflow: `.github/workflows/render-backend-deploy.yml`
 
+Mecanismo **único** de deploy do backend:
+
 1. Criar API Key em [Render → Account Settings → API Keys](https://dashboard.render.com/u/settings#api-keys) (escopo de deploy no workspace).
-2. No GitHub `1berto-o/RELATORIOS`: **Settings → Secrets and variables → Actions** → secret `RENDER_API_KEY`.
-3. A cada push em `main` que altere `backend/` ou `render.yaml`, o workflow dispara deploy e aguarda status `live`.
-4. Deploy manual alternativo: **Actions** → **Deploy backend (Render)** → **Run workflow**.
+2. No GitHub `1berto-o/RELATORIOS`: **Settings → Environments → `production`** → secret
+   `RENDER_API_KEY` (preferível ao secret do repositório; ver `docs/ROLLBACK.md`, seção 1.1).
+3. A cada push em `main` que altere `backend/` ou `render.yaml`: job `security-gate`
+   (workflow reutilizável `security-gate.yml`: verificação de inicialização, testes de
+   segurança e suíte completa com PostgreSQL descartável) → `trigger-deploy` (environment
+   `production`, deploy do commit testado, aguarda `live`) → `smoke-test` (rotas
+   administrativas devem responder 401/503).
+   O mesmo `security-gate` roda em todo pull request.
+4. Deploy manual alternativo: **Actions** → **Deploy backend (Render)** → **Run workflow** (passa pelo mesmo gate).
+5. **Auto-Deploy do Render deve estar Off** (Settings → Build & Deploy → Auto-Deploy → Off).
+   Com On Commit, cada merge gera dois deploys do mesmo commit, e um deles sem o gate.
+   O `render.yaml` declara `autoDeployTrigger: "off"`, mas só vale se o serviço for gerenciado
+   pelo Blueprint; caso contrário, ajustar no painel.
+6. **Start Command** (Settings → Build & Deploy):
+   `python -m app.security_check && uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
+   Versões sem a verificação ou com rota administrativa desprotegida não iniciam.
+   **Configurar somente depois que a versão ≥ 2.6.1 estiver `live`**: antes disso, o próximo
+   reinício da versão antiga falharia.
 
 Sem o secret, o job falha no passo de validação (não imprime o valor da chave).
 
@@ -138,23 +197,24 @@ Sem o secret, o job falha no passo de validação (não imprime o valor da chave
 Se `main` no GitHub estiver à frente e as rotas novas continuarem em 404:
 
 - Confirmar no Dashboard que o serviço aponta para `1berto-o/RELATORIOS`, branch `main`, Root Directory `backend`.
-- Disparar **Manual Deploy** → **Clear build cache** (deploy).
+- Reexecutar o workflow **Deploy backend (Render)** (preferível ao Manual Deploy do painel,
+  que não passa pelo gate).
 - Validar `GET /api/meta` antes de considerar o backend atualizado.
-3. Importar um `.xlsx`.
-4. Listar funcionários e empresas em execução.
 
 ## 7. Reinício da API
 
-- Dados em memória são perdidos.
-- É necessário reimportar a planilha.
+- Com PostgreSQL: o snapshot ativo é recarregado na inicialização (primeira consulta pode
+  aguardar o cold start do Render e a retomada do Neon).
+- Sem PostgreSQL (modo memória, somente desenvolvimento): dados perdidos a cada reinício.
 - Causas comuns no plano gratuito: sleep, redeploy, crash.
+- Problemas após um deploy: `docs/ROLLBACK.md` (nunca reverter para versão sem proteção administrativa).
 
 ## 8. Limitações do plano gratuito
 
-- Suspensão por inatividade e cold start.
-- Sem persistência.
+- Suspensão por inatividade e cold start (Render e Neon).
+- Limites do Neon Free monitorados conforme `docs/PERSISTENCIA_E_BACKUP.md`.
 - Disponibilidade não garantida.
-- Sem autenticação: a URL é pública.
+- Consulta pública sem login; operações administrativas protegidas por segredo.
 
 ## 9. Desenvolvimento local
 

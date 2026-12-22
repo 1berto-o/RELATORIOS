@@ -23,3 +23,8 @@ backend/gestor_bp.db
 *.pdf
 .venv/
 venv/
+# Backups lógicos contêm dados do SGT: nunca versionar.
+backups/
+*.json.gz
+*.dump
+*.sql.gz

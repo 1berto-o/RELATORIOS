@@ -165,7 +165,7 @@ def test_empresas_endpoint_exposes_attendance_hours(client):
 
     meta = client.get("/api/meta").json()
     assert meta["features"]["horas_por_atendimento"] is True
-    assert meta["api_build"].startswith("2.5.")
+    assert meta["api_build"].startswith("2.7.")
 
 
 def test_excel_source_marks_hours_unavailable(client):

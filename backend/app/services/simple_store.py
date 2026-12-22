@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import Any
+from typing import Any, Callable
 
 from app.services.parsing import normalize_name
 from app.services.product_catalog import ProductInfo
@@ -75,14 +76,39 @@ class AppState:
     stats: dict[str, Any] = field(default_factory=dict)
     production_launches: list[ProductionLaunch] = field(default_factory=list)
     colab_id_to_employee_id: dict[str, str] = field(default_factory=dict)
+    # atendimento_id → colaborador do lançamento mais recente (todos os atendimentos com lançamento).
+    attendance_owner_colab: dict[str, str] = field(default_factory=dict)
+    colab_names: dict[str, str] = field(default_factory=dict)
+    # Identificador do snapshot persistido que originou este estado (None = só memória).
+    sync_run_id: int | None = None
+    # Data (SP) a partir da qual há lançamentos de atendimentos fora do escopo elegível
+    # (snapshot recarregado do PostgreSQL); None = todos os lançamentos coletados.
+    launch_coverage_start: str | None = None
+    # Derivados calculados sob demanda para o estado publicado (não persistidos).
+    derived_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
 _lock = RLock()
 _state = AppState()
+# Carregador do snapshot persistido (registrado quando há PostgreSQL configurado).
+_loader: Callable[[], None] | None = None
+_loader_guard = threading.local()
+
+
+def register_loader(loader: Callable[[], None] | None) -> None:
+    global _loader
+    _loader = loader
 
 
 def get_state() -> AppState:
     """Referência publicada (imutável após set_state — escritores substituem o objeto)."""
+    loader = _loader
+    if loader is not None and not getattr(_loader_guard, "active", False):
+        _loader_guard.active = True
+        try:
+            loader()
+        finally:
+            _loader_guard.active = False
     with _lock:
         return _state
 
