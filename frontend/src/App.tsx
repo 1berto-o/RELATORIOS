@@ -9,7 +9,6 @@ import {
   fetchStatus,
   type AtendimentoPrazo,
   type ConsultantCard,
-  type ConsultantCardsSummary,
   type EmpresaCard,
   type Funcionario,
   type GrupoServico,
@@ -64,7 +63,7 @@ function formatHorasApropriadas(value: number | null): string {
 function horasStatusLabel(status: string, sourceKind: string | null): string {
   if (status === "calculated") return "Produção apropriada (SGT)";
   if (status === "partial") return "Parcial — alguns lançamentos sem quantidade";
-  if (status === "no_launches") return "Sem lançamentos de produção no escopo";
+  if (status === "no_launches") return "Sem horas lançadas";
   if (sourceKind === "excel") return "Indisponível na importação Excel";
   return "Indisponível";
 }
@@ -90,18 +89,25 @@ function formatHoursValue(value: number | null | undefined): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, "");
 }
 
+/** Único status carregado pela sincronização; exibi-lo em cada atendimento não informa nada. */
+const STATUS_PADRAO = /^\s*aceito\s*\/\s*em execu[cç][aã]o\s*$/i;
+
 function AttendanceBlock({
   a,
   showIndex,
   index,
   todayIso,
   groupNames,
+  companyPorte,
+  companyName,
 }: {
   a: AtendimentoPrazo;
   showIndex: boolean;
   index: number;
   todayIso: string;
   groupNames?: string[];
+  companyPorte?: string | null;
+  companyName?: string;
 }) {
   const iniciada = Boolean(a.data_execucao);
   const due = a.prazo.data_final_prevista;
@@ -130,10 +136,12 @@ function AttendanceBlock({
       )}
 
       <div className="meta-grid">
-        <div>
-          <span className="meta-label">Porte</span>
-          <span className="meta-value">{a.porte}</span>
-        </div>
+        {a.porte !== companyPorte ? (
+          <div>
+            <span className="meta-label">Porte</span>
+            <span className="meta-value">{a.porte}</span>
+          </div>
+        ) : null}
         <div>
           <span className="meta-label">Data de execução</span>
           <span className="meta-value">
@@ -144,7 +152,7 @@ function AttendanceBlock({
           <span className="meta-label">Data final prevista</span>
           <span className="meta-value">{podeCalcular ? formatDateLabel(due) : "—"}</span>
         </div>
-        {a.status ? (
+        {a.status && !STATUS_PADRAO.test(a.status) ? (
           <div>
             <span className="meta-label">Status</span>
             <span className="meta-value">{a.status}</span>
@@ -158,24 +166,16 @@ function AttendanceBlock({
         ) : null}
         {groupNames && groupNames.length > 0 ? (
           <div>
-            <span className="meta-label">
-              {groupNames.length === 1 ? "Grupo" : "Grupos"}
-            </span>
+            <span className="meta-label">CR</span>
             <span className="meta-value">{groupNames.join(" · ")}</span>
           </div>
         ) : a.nao_classificado ? (
           <div>
-            <span className="meta-label">Grupo</span>
-            <span className="meta-value">Não classificado nos 9 grupos oficiais</span>
+            <span className="meta-label">CR</span>
+            <span className="meta-value">Não classificado</span>
           </div>
         ) : null}
-        {a.responsavel_estimado_nome ? (
-          <div>
-            <span className="meta-label">Responsável estimado</span>
-            <span className="meta-value">{a.responsavel_estimado_nome}</span>
-          </div>
-        ) : null}
-        {a.titulo ? (
+        {a.titulo && !(companyName && textMatchesQuery(a.titulo, companyName)) ? (
           <div>
             <span className="meta-label">Título</span>
             <span className="meta-value">{a.titulo}</span>
@@ -236,30 +236,21 @@ function AttendanceBlock({
         {podeCalcular && contagem ? (
           <>
             <span className={`countdown ${statusClass(status)}`}>{contagem}</span>
-            <span className={`badge ${statusClass(status)}`} aria-label="Situação do prazo">
-              {status === "ok" ? "No prazo" : status === "warn" ? "Atenção" : "Atrasado"}
-            </span>
+            {status !== "late" ? (
+              <span className={`badge ${statusClass(status)}`} aria-label="Situação do prazo">
+                {status === "ok" ? "No prazo" : "Atenção"}
+              </span>
+            ) : null}
           </>
         ) : iniciada ? (
           <span className="badge badge-none">Porte não identificado</span>
         ) : (
           <span className="badge badge-none">Não iniciada</span>
         )}
-        {a.sem_consultor ? (
-          <span className="badge badge-none">Sem consultor identificado</span>
-        ) : (
-          <span className="badge badge-shared">Responsável estimado</span>
-        )}
-        {a.participantes && a.participantes.length > 0 ? (
-          <span className="badge badge-none" title={a.participantes.map((p) => p.nome).join(", ")}>
-            +{a.participantes.length}{" "}
-            {a.participantes.length === 1 ? "participante" : "participantes"}
-          </span>
-        ) : null}
       </div>
       {a.participantes && a.participantes.length > 0 ? (
         <p className="participantes-line">
-          Também registraram horas
+          Participantes
           {horas?.horas_participantes ? ` (${formatHorasApropriadas(horas.horas_participantes)} h)` : ""}:{" "}
           {a.participantes.map((p) => p.nome).join(", ")}
         </p>
@@ -292,7 +283,7 @@ function MultiFilter<
   disabled?: boolean;
   emptySearchLabel: string;
   searchPlaceholder: string;
-  /** Quando true, exibe Projeto e Grupo(s) como campos distintos. */
+  /** Quando true, exibe o(s) CR(s) abaixo do nome do projeto. */
   showProjectGroupLabels?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -391,18 +382,10 @@ function MultiFilter<
                       <span className="product-option-text">
                         {showProjectGroupLabels ? (
                           <>
-                            <span className="product-option-kicker">Projeto</span>
                             <span className="product-option-name">{p.nome}</span>
-                            {groupLabel ? (
-                              <>
-                                <span className="product-option-kicker">
-                                  {(p.grupos?.length ?? 0) > 1 ? "Grupos" : "Grupo"}
-                                </span>
-                                <span className="product-option-groups">{groupLabel}</span>
-                              </>
-                            ) : (
-                              <span className="product-option-groups">Sem grupo classificado</span>
-                            )}
+                            <span className="product-option-groups">
+                              {groupLabel ? `CR: ${groupLabel}` : "Sem CR classificado"}
+                            </span>
                           </>
                         ) : (
                           <span className="product-option-name">{p.nome}</span>
@@ -475,7 +458,7 @@ function EmployeeFilter({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="product-filter-label">Funcionário / Consultor</span>
+        <span className="product-filter-label">Consultor</span>
         <span className="product-filter-value">{selected ? selected.nome : "Todos"}</span>
       </button>
       {open ? (
@@ -485,10 +468,10 @@ function EmployeeFilter({
               ref={searchRef}
               type="search"
               className="product-filter-search-input"
-              placeholder="Pesquisar funcionário ou consultor..."
+              placeholder="Pesquisar consultor..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              aria-label="Pesquisar funcionário ou consultor"
+              aria-label="Pesquisar consultor"
               autoComplete="off"
             />
           </div>
@@ -531,7 +514,7 @@ function EmployeeFilter({
               </button>
             </li>
             {visible.length === 0 ? (
-              <li className="product-filter-empty">Nenhum funcionário encontrado para esta pesquisa.</li>
+              <li className="product-filter-empty">Nenhum consultor encontrado para esta pesquisa.</li>
             ) : (
               visible.map((e) => {
                 const ambiguous = (duplicateNames.get(foldSearchText(e.nome)) ?? 0) > 1;
@@ -572,7 +555,6 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([]);
   const [consultantCards, setConsultantCards] = useState<ConsultantCard[]>([]);
-  const [cardsSummary, setCardsSummary] = useState<ConsultantCardsSummary | null>(null);
   const [viewSegmentProductId, setViewSegmentProductId] = useState<string | null>(null);
   const [employeeCatalog, setEmployeeCatalog] = useState<Funcionario[]>([]);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
@@ -589,7 +571,6 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [unclassifiedCount, setUnclassifiedCount] = useState(0);
   const selectionBootstrapped = useRef(false);
 
   useEffect(() => {
@@ -618,7 +599,6 @@ export default function App() {
   const loadFilters = useCallback(async (preferDefaults = false) => {
     const groupData = await fetchGrupos();
     setGroups(groupData.items);
-    setUnclassifiedCount(groupData.atendimentos_nao_classificados ?? 0);
 
     const catalogDefaults =
       groupData.default_selected_ids.length > 0
@@ -688,7 +668,6 @@ export default function App() {
             };
           }
           setConsultantCards(cardData.items);
-          setCardsSummary(cardData.summary);
           setLoaded(cardData.loaded);
           setSourceKind(cardData.source_kind ?? null);
           setSyncedAt(cardData.synced_at ?? null);
@@ -738,10 +717,9 @@ export default function App() {
               carga_diaria: null,
             }))
           );
-          setCardsSummary(null);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Falha ao carregar funcionários.");
+        setError(err instanceof Error ? err.message : "Falha ao carregar consultores.");
       } finally {
         setBusy(false);
       }
@@ -1011,9 +989,7 @@ export default function App() {
   async function clearAllFilters() {
     // Restaura padrão local — sem sync SGT e sem limpar dados em memória.
     setError(null);
-    setMessage(
-      "Filtros restaurados ao padrão (grupos, projetos e consultor). Pesquisa limpa."
-    );
+    setMessage("Filtros restaurados ao padrão.");
     setQuery("");
     setSelectedEmployeeId(null);
     setScreen("funcionarios");
@@ -1034,8 +1010,6 @@ export default function App() {
   }
 
   const syncedLabel = formatSyncedAt(syncedAt);
-  const sourceLabel =
-    sourceKind === "sgt" ? "SGT" : sourceKind === "excel" ? "Excel" : null;
   const selectedEmployee =
     employeeCatalog.find((e) => e.id === selectedEmployeeId) ??
     funcionarios.find((e) => e.id === selectedEmployeeId) ??
@@ -1044,14 +1018,6 @@ export default function App() {
     ? consultantCards.filter((c) => c.employee_id === selectedEmployeeId)
     : consultantCards;
   const employeeMissingInScope = Boolean(selectedEmployeeId) && listedCards.length === 0;
-
-  const selectedAttendanceEstimate = useMemo(
-    () =>
-      productsInScope
-        .filter((p) => scopedProductIds.includes(p.id))
-        .reduce((sum, p) => sum + (p.atendimentos_count || 0), 0),
-    [productsInScope, scopedProductIds]
-  );
 
   async function onGroupsChange(ids: string[]) {
     setSelectedGroupIds(ids);
@@ -1115,10 +1081,10 @@ export default function App() {
       <header className="topbar">
         <div className="brand-block">
           <p className="brand">GESTOR B+P</p>
-          {loaded && sourceLabel ? (
+          {loaded && syncedLabel ? (
             <p className="source-meta">
-              Fonte: {sourceLabel}
-              {syncedLabel ? ` · Atualizado em ${syncedLabel}` : null}
+              Atualizado em {syncedLabel}
+              {sourceKind === "excel" ? " (planilha importada)" : null}
             </p>
           ) : null}
         </div>
@@ -1144,40 +1110,26 @@ export default function App() {
 
       <main className="main">
         {view === "indicadores" ? (
+          <h1 className="sr-only">Indicadores</h1>
+        ) : screen === "empresas" ? (
           <div className="screen-head">
-            <div className="screen-titles">
-              <h1>Indicadores gerenciais</h1>
-            </div>
-          </div>
-        ) : (
-        <div className="screen-head">
-          {screen === "empresas" ? (
             <button type="button" className="btn-back" onClick={goBack}>
-              Voltar aos funcionários
+              Voltar aos consultores
             </button>
-          ) : null}
-          <div className="screen-titles">
-            {screen === "funcionarios" ? <h1>Consultores</h1> : null}
-            {screen === "empresas" && selectedFunc ? (
-              <p className="context">
-                {selectedFunc.nome}
+            {selectedFunc ? (
+              <div className="screen-titles">
+                <h1>{selectedFunc.nome}</h1>
                 {viewSegmentProductId ? (
-                  <span className="context-note">
-                    {" "}
-                    ·{" "}
+                  <p className="context">
                     {productsInScope.find((p) => p.id === viewSegmentProductId)?.nome ??
                       "Projeto selecionado"}
-                  </span>
+                  </p>
                 ) : null}
-                {selectedFunc.sem_consultor ? (
-                  <span className="context-note"> · sem vínculo por produção apropriada</span>
-                ) : (
-                  <span className="context-note"> · responsável estimado</span>
-                )}
-              </p>
+              </div>
             ) : null}
           </div>
-        </div>
+        ) : (
+          <h1 className="sr-only">Consultores</h1>
         )}
 
         {message ? <div className="banner ok">{message}</div> : null}
@@ -1189,12 +1141,12 @@ export default function App() {
             <div className="filter-controls">
               <MultiFilter
                 key={`groups-${filterUiKey}`}
-                label="Grupos"
+                label="CR"
                 items={groups}
                 selectedIds={selectedGroupIds}
                 onChange={onGroupsChange}
-                emptySearchLabel="Nenhum grupo encontrado para esta pesquisa."
-                searchPlaceholder="Pesquisar grupo de serviço..."
+                emptySearchLabel="Nenhum CR encontrado para esta pesquisa."
+                searchPlaceholder="Pesquisar CR..."
               />
               {productsInScope.length > 0 ? (
                 <MultiFilter
@@ -1204,7 +1156,7 @@ export default function App() {
                   selectedIds={scopedProductIds}
                   onChange={onProjectsChange}
                   emptySearchLabel="Nenhum projeto encontrado para esta pesquisa."
-                  searchPlaceholder="Pesquisar projeto ou grupo..."
+                  searchPlaceholder="Pesquisar projeto ou CR..."
                   showProjectGroupLabels
                 />
               ) : null}
@@ -1224,10 +1176,10 @@ export default function App() {
               <input
                 className="search name-search-input"
                 type="search"
-                placeholder="Pesquisar responsável, empresa ou atendimento..."
+                placeholder="Pesquisar consultor, empresa ou atendimento..."
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                aria-label="Pesquisar por nome de responsável, empresa ou atendimento"
+                aria-label="Pesquisar consultor, empresa ou atendimento"
               />
               <button
                 type="button"
@@ -1243,49 +1195,10 @@ export default function App() {
                 className="btn-clear-filters"
                 onClick={() => void clearAllFilters()}
                 disabled={filtersAtDefault}
-                title="Restaura grupos e projetos padrão e limpa a pesquisa"
+                title="Restaura CRs e projetos padrão e limpa a pesquisa"
               >
                 Limpar filtros
               </button>
-            </div>
-            <div className="manager-strip" aria-live="polite">
-              <span>
-                {activeGroups.length} {activeGroups.length === 1 ? "grupo" : "grupos"}
-              </span>
-              <span>
-                {productsInScope.length}{" "}
-                {productsInScope.length === 1 ? "projeto no escopo" : "projetos no escopo"}
-              </span>
-              <span>
-                {selectedAttendanceEstimate}{" "}
-                {selectedAttendanceEstimate === 1
-                  ? "atendimento no filtro"
-                  : "atendimentos no filtro"}
-              </span>
-              {unclassifiedCount > 0 ? (
-                <span className="manager-strip-warn">
-                  {unclassifiedCount} sem classificação nos 9 grupos
-                </span>
-              ) : (
-                <span>0 sem classificação</span>
-              )}
-              {cardsSummary?.horas_apropriadas_total != null ? (
-                <span
-                  className="manager-strip-hours"
-                  title={`Soma dos cards · responsável: ${formatHorasApropriadas(cardsSummary.horas_responsavel_total ?? null)} h · participante: ${formatHorasApropriadas(cardsSummary.horas_participante_total ?? null)} h${
-                    cardsSummary.horas_fora_dos_cards
-                      ? ` · fora dos cards: ${formatHorasApropriadas(cardsSummary.horas_fora_dos_cards)} h`
-                      : ""
-                  }`}
-                >
-                  {formatHorasApropriadas(cardsSummary.horas_apropriadas_total)} h no escopo
-                  {cardsSummary.horas_status === "partial" ? " · parcial" : ""}
-                </span>
-              ) : (
-                <span className="manager-strip-muted">
-                  {horasStatusLabel(cardsSummary?.horas_status ?? "unavailable", sourceKind)}
-                </span>
-              )}
             </div>
             {activeGroups.length > 0 ? (
               <div className="group-project-map">
@@ -1293,16 +1206,10 @@ export default function App() {
                   <div key={g.id} className="group-project-block">
                     <div className="group-project-head">
                       <strong>{g.nome}</strong>
-                      <span>
-                        {g.atendimentos_count}{" "}
-                        {g.atendimentos_count === 1 ? "atendimento" : "atendimentos"}
-                        {g.papel === "guarda_chuva" ? " · guarda-chuva" : ""}
-                        {g.parent_id ? " · sob CPP" : ""}
-                      </span>
                     </div>
                     {(g.produtos ?? []).length === 0 ? (
                       <p className="group-project-empty">
-                        Sem projetos com atendimento elegível neste grupo.
+                        Sem projetos com atendimento neste CR.
                       </p>
                     ) : (
                       <div className="project-chip-row">
@@ -1317,7 +1224,7 @@ export default function App() {
                               }`}
                               title={
                                 p.multi_grupo
-                                  ? "Projeto associado a mais de um grupo oficial"
+                                  ? "Projeto associado a mais de um CR"
                                   : undefined
                               }
                               onClick={() => selectProjectChip(p.id)}
@@ -1366,10 +1273,7 @@ export default function App() {
                 <div className="toolbar">
                   <p className="count">
                     {listedCards.length}{" "}
-                    {listedCards.length === 1 ? "card" : "cards"}
-                    {query.trim() ? " · filtrados pela pesquisa" : ""}
-                    {selectedEmployee ? ` · ${selectedEmployee.nome}` : ""}
-                    {cardsSummary ? ` · ${cardsSummary.pessoas} consultores` : ""}
+                    {listedCards.length === 1 ? "consultor" : "consultores"}
                   </p>
                 </div>
                 {listedCards.length === 0 ? (
@@ -1377,17 +1281,17 @@ export default function App() {
                     <p>
                       {employeeMissingInScope
                         ? query.trim()
-                          ? `Nenhum atendimento de ${selectedEmployee?.nome ?? "o funcionário selecionado"} corresponde à pesquisa no escopo atual. A seleção do consultor foi mantida.`
-                          : `${selectedEmployee?.nome ?? "O funcionário selecionado"} não possui atendimentos Aceito/Em execução nos grupos e projetos atuais. A seleção foi mantida.`
+                          ? `Nenhum atendimento de ${selectedEmployee?.nome ?? "o consultor selecionado"} corresponde à pesquisa.`
+                          : `${selectedEmployee?.nome ?? "O consultor selecionado"} não possui atendimentos nos CRs e projetos atuais.`
                         : selectedGroupIds.length === 0
-                        ? "Selecione ao menos um grupo de serviço para ver responsáveis, ou escolha um funcionário no filtro."
+                        ? "Selecione ao menos um CR ou um consultor."
                         : scopedProductIds.length === 0
-                          ? "Selecione ao menos um projeto do escopo dos grupos para ver responsáveis."
+                          ? "Selecione ao menos um projeto."
                           : incompatibleProjectSelection
-                            ? "Os projetos selecionados não são compatíveis com os grupos atuais."
+                            ? "Os projetos selecionados não pertencem aos CRs atuais."
                             : query.trim()
-                              ? "Nenhum responsável, empresa ou atendimento corresponde à pesquisa nos filtros atuais."
-                              : "Nenhum funcionário encontrado com atendimentos Aceito/Em execução nos filtros selecionados."}
+                              ? "Nenhum consultor, empresa ou atendimento corresponde à pesquisa."
+                              : "Nenhum consultor com atendimentos nos filtros selecionados."}
                     </p>
                   </div>
                 ) : (
@@ -1479,25 +1383,22 @@ export default function App() {
             <div className="toolbar">
               <p className="count">
                 {empresas.length} {empresas.length === 1 ? "empresa" : "empresas"}
-                {query.trim() ? " · filtradas pela pesquisa" : ""}
               </p>
             </div>
             {empresas.length === 0 ? (
               <div className="empty">
                 <p>
                   {selectedEmployeeId && selectedGroupIds.length > 0 && scopedProductIds.length === 0
-                    ? "Nenhum projeto selecionado. O consultor permanece selecionado, mas não há atendimentos nesse escopo."
-                    : selectedEmployeeId && query.trim()
-                      ? "Nenhuma empresa ou atendimento deste consultor corresponde à pesquisa. A seleção foi mantida."
-                      : selectedEmployeeId && empresas.length === 0
-                        ? "Este consultor não possui atendimentos Aceito/Em execução no escopo atual de grupos e projetos. A seleção foi mantida."
+                    ? "Selecione ao menos um projeto."
+                    : query.trim()
+                      ? "Nenhuma empresa ou atendimento corresponde à pesquisa."
+                      : selectedEmployeeId
+                        ? "Este consultor não possui atendimentos nos CRs e projetos atuais."
                         : selectedGroupIds.length === 0
-                    ? "Selecione ao menos um grupo de serviço para ver empresas e atendimentos."
-                    : scopedProductIds.length === 0
-                      ? "Selecione ao menos um projeto do escopo dos grupos para ver empresas e atendimentos."
-                      : query.trim()
-                        ? "Nenhuma empresa ou atendimento corresponde à pesquisa nos filtros atuais."
-                        : "Este funcionário não possui empresas com atendimento Aceito/Em execução nos filtros selecionados."}
+                          ? "Selecione ao menos um CR."
+                          : scopedProductIds.length === 0
+                            ? "Selecione ao menos um projeto."
+                            : "Este consultor não possui atendimentos nos filtros selecionados."}
                 </p>
               </div>
             ) : (
@@ -1506,9 +1407,6 @@ export default function App() {
                   <article key={e.company_key} className="company-card">
                     <header className="company-head">
                       <h2>{e.nome}</h2>
-                      {e.shared ? (
-                        <span className="badge badge-shared">Com participantes adicionais</span>
-                      ) : null}
                     </header>
                     {e.cnpj ? (
                       <p className="company-cnpj">CNPJ {formatCnpj(e.cnpj)}</p>
@@ -1523,6 +1421,8 @@ export default function App() {
                         showIndex={e.atendimentos.length > 1}
                         index={idx}
                         todayIso={todayIso}
+                        companyPorte={e.porte}
+                        companyName={e.nome}
                         groupNames={
                           a.grupos && a.grupos.length > 0
                             ? a.grupos.map((g) => g.nome)

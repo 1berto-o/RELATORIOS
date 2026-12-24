@@ -614,7 +614,8 @@ function AttendanceList({
   );
 }
 
-function shownOf(shown: number, total: number, label: string): string {
+function shownOf(shown: number, total: number, label: string): string | undefined {
+  if (total === 0) return undefined;
   return total > shown ? `${shown} de ${total} · ${label}` : label;
 }
 
@@ -637,14 +638,13 @@ function Overview({
 }) {
   const g = data.geral;
   const hours = data.disponibilidade.horas;
-  const coverage = coverageNote(data.disponibilidade);
   return (
     <>
       <div className="ind-kpis">
         <Kpi
           label="Horas apropriadas no período"
           value={fmtHoras(g.horas_periodo)}
-          detail={hours ? `${plural(g.lancamentos, "lançamento", "lançamentos")} · ${plural(g.funcionarios, "funcionário", "funcionários")}` : undefined}
+          detail={hours ? plural(g.funcionarios, "consultor", "consultores") : undefined}
         />
         <Kpi
           label="Atendimentos em execução"
@@ -675,15 +675,15 @@ function Overview({
         />
       </div>
 
-      <Panel title="Evolução das horas apropriadas" note="Volume de horas e de atendimentos com apropriação ao longo do período">
+      <Panel title="Evolução das horas apropriadas">
         <EvolutionChart evolucao={data.evolucao} hoursAvailable={hours} syncId="ind-geral" />
       </Panel>
 
       <div className="ind-grid-2">
-        <Panel title="Prazo dos atendimentos" note="Posição atual · prazo de 75/90/120 dias a partir da execução">
+        <Panel title="Prazo dos atendimentos" note="Posição atual">
           <DistBar segments={prazoSegments(g.prazo)} />
         </Panel>
-        <Panel title="Cumprimento da meta de horas" note="Consumo acumulado × meta de 76/96/120 h por porte">
+        <Panel title="Cumprimento da meta de horas" note="Consumo acumulado">
           {hours ? <DistBar segments={metaSegments(g.meta)} /> : <p className="ind-muted">Indisponível nesta fonte.</p>}
         </Panel>
       </div>
@@ -703,7 +703,7 @@ function Overview({
         </Panel>
         <Panel
           title={`Dias com excesso de carga (${data.atencao.excesso_carga_total})`}
-          note={coverage ?? shownOf(data.atencao.excesso_carga.length, data.atencao.excesso_carga_total, "acima de 10 h no dia, todos os grupos")}
+          note={shownOf(data.atencao.excesso_carga.length, data.atencao.excesso_carga_total, "acima de 10 h no dia")}
         >
           {data.atencao.excesso_carga.length === 0 ? (
             <p className="ind-empty-inline">Nenhum dia acima de 10 h no período.</p>
@@ -872,7 +872,7 @@ function Sectors({
   const xQtd = axisScale(Math.max(0, ...chartData.map((r) => r.no_prazo + r.proximo + r.atrasado + r.sem_prazo)), narrow ? 3 : 5);
   const xHoras = axisScale(Math.max(0, ...chartData.map((r) => r.horas)), narrow ? 2 : 4);
   const highlights = sectorHighlights(rows);
-  const nivel = level === "grupos" ? "grupo" : "projeto";
+  const nivel = level === "grupos" ? "CR" : "projeto";
 
   if (rows.length === 0) return <div className="empty">Nenhum atendimento no filtro selecionado.</div>;
 
@@ -885,7 +885,7 @@ function Sectors({
           label="Nível de análise"
           value={level}
           options={[
-            ["grupos", "Grupos"],
+            ["grupos", "CRs"],
             ["projetos", "Projetos"],
           ]}
           onChange={(v) => {
@@ -894,7 +894,7 @@ function Sectors({
           }}
         />
         {level === "grupos" && rows.length === 1 ? (
-          <p className="ind-note">Selecione mais grupos no filtro “Grupos” para comparar setores.</p>
+          <p className="ind-note">Selecione mais CRs no filtro “CR” para comparar.</p>
         ) : null}
       </div>
 
@@ -914,10 +914,10 @@ function Sectors({
           title={`Situação de prazo por ${nivel}`}
           note={
             mode === "proporcao"
-              ? "Proporção por linha · entre parênteses, o total de atendimentos"
+              ? "Entre parênteses, o total de atendimentos"
               : level === "grupos"
-                ? "Atendimentos · grupos se sobrepõem (ex.: CPP abrange B+P e Construção)"
-                : "Atendimentos · posição atual"
+                ? "CRs se sobrepõem (ex.: CPP abrange B+P e Construção)"
+                : undefined
           }
           actions={
             <Segmented
@@ -999,11 +999,7 @@ function Sectors({
         </Panel>
         <Panel
           title={`Concentração de horas por ${nivel}`}
-          note={
-            level === "grupos"
-              ? "Horas no período e participação no total do recorte · grupos se sobrepõem"
-              : "Horas no período e participação no total do recorte"
-          }
+          note={level === "grupos" ? "Horas e participação no total · CRs se sobrepõem" : "Horas e participação no total"}
         >
           {hours ? (
             totalHoras > 0 ? (
@@ -1054,15 +1050,12 @@ function Sectors({
         </div>
       ) : null}
 
-      <Panel
-        title={level === "grupos" ? "Comparativo entre grupos" : "Comparativo entre projetos"}
-        note="Clique no título de uma coluna para ordenar"
-      >
+      <Panel title={level === "grupos" ? "Comparativo entre CRs" : "Comparativo entre projetos"}>
         <div className="ind-table-wrap">
           <table className="ind-table">
             <thead>
               <tr>
-                <th>{level === "grupos" ? "Grupo" : "Projeto"}</th>
+                <th>{level === "grupos" ? "CR" : "Projeto"}</th>
                 <SortTh id="atendimentos" current={sortKey} onSort={setSortKey}>
                   Atendimentos
                 </SortTh>
@@ -1155,7 +1148,7 @@ function EmployeeDetail({
   onOpenConsulta: () => void;
   onOpenAttendance: (row: IndAtendimento) => void;
 }) {
-  if (!detail) return <Panel title="Funcionário">{loading ? <p className="ind-muted">Carregando…</p> : null}</Panel>;
+  if (!detail) return <Panel title="Consultor">{loading ? <p className="ind-muted">Carregando…</p> : null}</Panel>;
   const hours = detail.disponibilidade.horas;
   const carga = detail.carga_serie.map((r) => ({ ...r, rotulo: fmtDate(r.data).slice(0, 5) }));
   const c = detail.carga.disponivel ? detail.carga : null;
@@ -1163,7 +1156,6 @@ function EmployeeDetail({
   return (
     <Panel
       title={detail.nome}
-      note="Responsabilidade estimada pelo lançamento mais recente (não é vínculo oficial do SGT)."
       actions={
         <div className="ind-actions">
           <button type="button" className="ind-btn" onClick={onOpenConsulta}>
@@ -1179,7 +1171,6 @@ function EmployeeDetail({
         <Kpi
           label="Horas no período"
           value={fmtHoras(detail.horas_total)}
-          detail={hours ? plural(detail.lancamentos, "lançamento", "lançamentos") : undefined}
         />
         <Kpi
           label="Atendimentos como responsável"
@@ -1195,9 +1186,9 @@ function EmployeeDetail({
         />
         {c ? (
           <Kpi
-            label="Carga diária (todos os grupos)"
+            label="Carga diária média"
             value={c.dias_com_apropriacao > 0 ? `${fmtNum(c.media_dia_com_apropriacao)} h/dia` : "—"}
-            detail={c.dias_com_apropriacao > 0 ? `Média nos dias com apropriação · máx ${fmtNum(c.max_dia?.horas)} h` : "Sem dias com apropriação no período"}
+            detail={c.dias_com_apropriacao > 0 ? `máx ${fmtNum(c.max_dia?.horas)} h` : "Sem dias com apropriação no período"}
             tone={c.dias_excesso > 0 ? "late" : c.dias_atencao > 0 ? "warn" : undefined}
           />
         ) : null}
@@ -1205,15 +1196,9 @@ function EmployeeDetail({
 
       {hours && carga.length === 0 ? (
         <div className="ind-detail-block">
-          <h3 className="ind-subtitle">Horas por período no recorte</h3>
+          <h3 className="ind-subtitle">Horas por período</h3>
           <EvolutionChart evolucao={detail.evolucao} hoursAvailable={hours} split syncId="ind-funcionario" />
-          <p className="ind-note">
-            Carga diária: sem dias com apropriação no período
-            {detail.disponibilidade.carga_diaria_desde
-              ? ` (dados de carga disponíveis a partir de ${fmtDate(detail.disponibilidade.carga_diaria_desde)})`
-              : ""}
-            .
-          </p>
+          <p className="ind-note">Carga diária: sem dias com apropriação no período.</p>
         </div>
       ) : null}
 
@@ -1262,12 +1247,9 @@ function EmployeeDetail({
                 </BarChart>
               </ResponsiveContainer>
             </div>
-            {detail.disponibilidade.carga_diaria_desde ? (
-              <p className="ind-note">Dados de carga disponíveis a partir de {fmtDate(detail.disponibilidade.carga_diaria_desde)}.</p>
-            ) : null}
           </div>
           <div className="ind-detail-block">
-            <h3 className="ind-subtitle">Horas por período no recorte</h3>
+            <h3 className="ind-subtitle">Horas por período</h3>
             <EvolutionChart evolucao={detail.evolucao} hoursAvailable={hours} split syncId="ind-funcionario" />
           </div>
         </div>
@@ -1275,7 +1257,7 @@ function EmployeeDetail({
 
       <h3 className="ind-subtitle">Atendimentos sob responsabilidade ({detail.atendimentos_total})</h3>
       {detail.atendimentos.length === 0 ? (
-        <p className="ind-empty-inline">Nenhum atendimento sob responsabilidade estimada no filtro.</p>
+        <p className="ind-empty-inline">Nenhum atendimento sob responsabilidade no filtro.</p>
       ) : (
         <div className="ind-table-wrap">
           <table className="ind-table">
@@ -1363,7 +1345,7 @@ function Employees({
       });
     return list;
   }, [data, order]);
-  if (rows.length === 0) return <div className="empty">Nenhum funcionário com atendimentos ou horas no filtro.</div>;
+  if (rows.length === 0) return <div className="empty">Nenhum consultor com atendimentos ou horas no filtro.</div>;
   const limit = 15;
   const withHours = data.funcionarios.filter((f) => (f.horas_total ?? 0) > 0);
   const chartRows: EmployeeChartRow[] = (showAll ? withHours : withHours.slice(0, limit)).map((f) => {
@@ -1408,8 +1390,7 @@ function Employees({
     <>
       {hours ? (
         <Panel
-          title="Horas apropriadas por funcionário"
-          note="Total no período, separado em horas como responsável e como participante, sem duplicar lançamentos. Horas medem esforço registrado, não produtividade."
+          title="Horas apropriadas por consultor"
           actions={
             withHours.length > limit ? (
               <button type="button" className="ind-btn" onClick={() => setShowAll((v) => !v)}>
@@ -1488,13 +1469,8 @@ function Employees({
       ) : null}
 
       <Panel
-        title="Comparativo entre funcionários"
-        note={
-          <>
-            Atendimentos pela responsabilidade estimada. Carga diária considera todos os grupos, projetos e status.
-            {coverage ? ` ${coverage}` : null}
-          </>
-        }
+        title="Comparativo entre consultores"
+        note={coverage ?? undefined}
         actions={
           <label className="ind-inline">
             Ordenar por{" "}
@@ -1510,7 +1486,7 @@ function Employees({
           <table className="ind-table">
             <thead>
               <tr>
-                <th>Funcionário</th>
+                <th>Consultor</th>
                 <th className="num">Total (h)</th>
                 <th className="num">Como responsável (h)</th>
                 <th className="num">Como participante (h)</th>
@@ -1572,26 +1548,26 @@ type SyncState = Pick<StatusResp, "sync_running" | "sync_last_error" | "synced_a
 const STALE_AFTER_MS = 13 * 60 * 60 * 1000;
 const SYNC_POLL_MS = 30_000;
 
+/** Observações do backend já cobertas pela interface ou sem uso para o gestor. */
+const OBSERVACOES_OCULTAS = [/^respons[aá]vel estimado/i, /^carga di[aá]ria completa a partir de/i];
+
+/** O horário da última sincronização já aparece no cabeçalho; aqui só os alertas. */
 function SyncLine({ data, sync, refreshing }: { data: IndicadoresResp; sync: SyncState | null; refreshing: boolean }) {
-  const label = fmtDateTime(data.synced_at);
   const running = Boolean(sync?.sync_running);
   const age = data.synced_at && sync ? sync.checked_at - new Date(data.synced_at).getTime() : null;
   const stale = !running && age != null && age > STALE_AFTER_MS;
+  const failed = !running && Boolean(sync?.sync_last_error);
+  if (!running && !failed && !stale && !refreshing) return null;
   return (
     <p className="ind-sync" aria-live="polite">
-      {data.source_kind === "sgt" ? (
-        <span>
-          Última sincronização com o SGT: <strong>{label ?? "—"}</strong>
-        </span>
-      ) : (
-        <span>Dados de planilha importada (sem sincronização automática).</span>
-      )}
       {running ? <span className="ind-sync-run">Sincronização em andamento; os indicadores serão atualizados ao concluir.</span> : null}
-      {!running && sync?.sync_last_error ? (
-        <span className="ind-sync-warn">A última tentativa de sincronização não foi concluída; os dados exibidos são os da sincronização acima.</span>
+      {failed ? (
+        <span className="ind-sync-warn">
+          A última sincronização não foi concluída; exibindo dados de {fmtDateTime(data.synced_at) ?? "—"}.
+        </span>
       ) : null}
       {stale ? <span className="ind-sync-warn">Dados sincronizados há mais de 13 horas.</span> : null}
-      {refreshing ? <span>Atualizando a tela…</span> : null}
+      {refreshing ? <span>Atualizando…</span> : null}
     </p>
   );
 }
@@ -1690,7 +1666,7 @@ export default function Indicators({ groupIds, productIds, onFilterGroup, onFilt
         .catch((err: unknown) => {
           if (ctrl.signal.aborted) return;
           setDetail(null);
-          setError(err instanceof Error ? err.message : "Falha ao carregar o funcionário.");
+          setError(err instanceof Error ? err.message : "Falha ao carregar o consultor.");
         })
         .finally(() => {
           if (!ctrl.signal.aborted) setDetailLoading(false);
@@ -1721,7 +1697,7 @@ export default function Indicators({ groupIds, productIds, onFilterGroup, onFilt
             [
               ["geral", "Visão geral"],
               ["setores", "Setores"],
-              ["funcionarios", "Funcionários"],
+              ["funcionarios", "Consultores"],
             ] as Array<[Tab, string]>
           ).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
@@ -1805,16 +1781,12 @@ export default function Indicators({ groupIds, productIds, onFilterGroup, onFilt
             <ul>
               <li>Meta de horas por atendimento: microempresa 76 h, pequena 96 h, demais portes 120 h. “Dentro da meta” = consumo ≤ meta; a base exclui atendimentos sem apropriação ou com porte não identificado.</li>
               <li>Prazo: 75/90/120 dias a partir da execução. “Dentro do prazo” inclui os próximos do vencimento (0–4 dias); a base exclui atendimentos não iniciados ou sem porte.</li>
-              <li>Carga diária: até 8 h normal; acima de 8 h até 10 h atenção; acima de 10 h excesso. Considera todos os grupos, projetos e status.</li>
-              {data.observacoes.map((o) => (
-                <li key={o}>{o}</li>
-              ))}
-              {data.disponibilidade.status_carregados.length > 0 ? (
-                <li>
-                  Status carregados:{" "}
-                  {data.disponibilidade.status_carregados.map((s) => `${s.status} (${s.atendimentos})`).join(", ")}.
-                </li>
-              ) : null}
+              <li>Carga diária: até 8 h normal; acima de 8 h até 10 h atenção; acima de 10 h excesso. Considera todos os CRs, projetos e status.</li>
+              {data.observacoes
+                .filter((o) => !OBSERVACOES_OCULTAS.some((re) => re.test(o)))
+                .map((o) => (
+                  <li key={o}>{o}</li>
+                ))}
             </ul>
           </details>
         </div>

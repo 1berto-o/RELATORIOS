@@ -36,7 +36,7 @@ def test_app_tsx_without_redundant_copy():
     assert "company-cnpj" in content
     assert 'label="Projetos"' in content
     assert "showProjectGroupLabels" in content
-    assert "Pesquisar projeto ou grupo..." in content
+    assert "Pesquisar projeto ou CR..." in content
     assert 'className="meta-label">Projeto<' in content or ">Projeto<" in content
     assert "product-option-groups" in content
     assert "a.grupos" in content
@@ -69,6 +69,31 @@ def test_app_tsx_without_redundant_copy():
     assert 'setQuery("")' in go_back
     assert "setSelectedGroupIds" not in go_back
     assert "setSelectedProductIds" not in go_back
+
+
+def test_frontend_limpeza_e_nomenclatura_cr_consultor():
+    src = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    app = (src / "App.tsx").read_text(encoding="utf-8")
+    indicators = (src / "Indicators.tsx").read_text(encoding="utf-8")
+    both = app + indicators
+
+    # Textos removidos a pedido do cliente (inclusive variações com a mesma finalidade).
+    assert "Responsável estimado" not in both
+    assert "responsável estimado" not in both
+    assert "manager-strip" not in app
+    assert "projetos no escopo" not in app
+    assert "atendimentos no filtro" not in app
+    assert "sem classificação" not in app
+    assert "h no escopo" not in app
+    assert "sob CPP" not in app
+    assert "guarda-chuva" not in app
+
+    # Nomenclatura dos filtros.
+    assert 'label="CR"' in app
+    assert 'label="Grupos"' not in app
+    assert ">Consultor<" in app
+    assert "Funcionário / Consultor" not in both
+    assert '"Funcionários"' not in indicators
 
 
 def test_mobile_css_single_consultant_column():
