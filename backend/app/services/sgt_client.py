@@ -44,6 +44,10 @@ class SgtClient:
         self._deadline_monotonic = deadline_monotonic
         self._shared_client: httpx.Client | None = None
 
+    @property
+    def deadline_monotonic(self) -> float | None:
+        return self._deadline_monotonic
+
     def _headers(self) -> dict[str, str]:
         return {
             "Accept": "application/json",

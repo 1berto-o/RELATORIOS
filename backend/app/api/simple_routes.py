@@ -18,6 +18,7 @@ from app.services.consultant_cards import (
     eligible_attendance_ids,
 )
 from app.services.deadline import compute_deadline, today_sao_paulo
+from app.services.financeiro import build_financeiro_payload
 from app.services.hours_ledger import (
     HoursLedger,
     attendance_hours_breakdown,
@@ -250,6 +251,7 @@ def meta() -> dict:
             "persistencia_postgres": True,
             "api_administrativa_protegida": True,
             "indicadores_gerenciais": True,
+            "financeiro": True,
         },
     }
 
@@ -502,6 +504,33 @@ def indicadores_gerenciais(
         inicio=start,
         fim=end,
         today=today_sao_paulo(),
+    )
+    return {
+        **payload,
+        "produto_ids": sorted(selected) if selected is not None else None,
+        "grupo_ids": sorted(selected_groups) if selected_groups is not None else None,
+        **sync_status_payload(),
+    }
+
+
+@router.get("/financeiro")
+def financeiro(
+    produto: list[str] | None = Query(default=None),
+    grupo: list[str] | None = Query(default=None),
+    inicio: str | None = None,
+    fim: str | None = None,
+) -> dict:
+    """Receita/faturamento registrado e valores dos atendimentos informados pelo SGT."""
+    state = get_state()
+    selected = _parse_product_filter(produto)
+    selected_groups = _parse_group_filter(grupo)
+    start, end = _parse_period(inicio, fim)
+    payload = build_financeiro_payload(
+        state,
+        selected_group_ids=selected_groups,
+        selected_product_ids=selected,
+        inicio=start,
+        fim=end,
     )
     return {
         **payload,

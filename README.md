@@ -34,6 +34,18 @@ excesso (todos os grupos, projetos e status); responsável × participante sem d
 datas em America/Sao_Paulo. O período filtra apenas as horas; prazos e metas refletem a posição
 atual. Somente atendimentos Aceito/Em execução são carregados (concluídos indisponíveis).
 
+## Financeiro
+
+Área **Financeiro**, com os mesmos filtros e período. Fontes da API de integração do SGT,
+coletadas na sincronização (etapa opcional: falhas ficam no diagnóstico `fontes`):
+
+- `GET /api/financeiro?grupo=…&produto=…&inicio=AAAA-MM-DD&fim=AAAA-MM-DD`
+- Receita/faturamento registrado: `GET /integracao-receita-faturamento` (data e valor por
+  atendimento dos CRs, todos os status).
+- Valor financeiro/econômico informado no atendimento: `vlrfinanceiro`/`vlreconomico` de
+  `GET /integracao-atendimento/v1` (posição atual; não é faturamento).
+- Recebimentos e valores pendentes não são fornecidos pela API de integração e não são estimados.
+
 ## Stack
 
 - **Backend:** FastAPI; PostgreSQL (Neon, conexão direta) com snapshots versionados; memória

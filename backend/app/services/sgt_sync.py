@@ -783,6 +783,8 @@ class SgtRawData:
     producao: list[dict[str, Any]]
     api_products: list[ProductInfo]
     enrich_stats: dict[str, Any]
+    # FinanceiroSnapshot (app.services.financeiro); None = coleta financeira não executada.
+    financeiro: Any = None
 
 
 def build_state_from_raw(raw: SgtRawData) -> AppState:
@@ -794,7 +796,26 @@ def build_state_from_raw(raw: SgtRawData) -> AppState:
         api_products=raw.api_products,
     )
     state.stats.update(raw.enrich_stats)
+    state.financeiro = raw.financeiro
     return state
+
+
+def _collect_financeiro_safely(
+    client: SgtClient,
+    atendimentos: list[dict[str, Any]],
+    api_products: list[ProductInfo],
+    on_progress: Callable[[str], None],
+) -> Any:
+    """Coleta financeira opcional: qualquer falha fica no diagnóstico, nunca na sincronização."""
+    from app.services.financeiro import FinanceiroSnapshot, collect_financeiro
+
+    try:
+        return collect_financeiro(client, atendimentos, api_products, on_progress=on_progress)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Coleta financeira falhou: %s", exc.__class__.__name__)
+        return FinanceiroSnapshot(
+            fontes={"geral": {"estado": "erro", "detalhe": f"Falha na coleta financeira ({exc.__class__.__name__})."}}
+        )
 
 
 def sync_from_sgt(
@@ -894,11 +915,14 @@ def collect_sgt_data(
         f"{enrich_stats['clientes_ja_embutidos']} já embutidos, "
         f"{enrich_stats['clientes_pendentes']} pendentes"
     )
+    _progress("Coletando dados financeiros (receita/faturamento e valores dos atendimentos)")
+    financeiro = _collect_financeiro_safely(client, atendimentos, api_products, _progress)
     return SgtRawData(
         atendimentos=atendimentos,
         producao=producao,
         api_products=api_products,
         enrich_stats=dict(enrich_stats),
+        financeiro=financeiro,
     )
 
 
