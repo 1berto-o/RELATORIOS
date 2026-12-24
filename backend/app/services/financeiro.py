@@ -554,7 +554,7 @@ def build_financeiro_payload(
         "disponivel": True,
         "fontes": fin.fontes,
         "receita": _receita_payload(fin, scope, groups_of, inicio, fim),
-        "valor_atendimentos": _valores_payload(scope, inicio, fim),
+        "valor_atendimentos": _valores_payload(fin, scope, inicio, fim),
     }
 
 
@@ -636,12 +636,22 @@ def _receita_payload(
     }
 
 
-def _valores_payload(scope: dict[int, FinAtendimento], inicio: date | None, fim: date | None) -> dict[str, Any]:
+def _valores_payload(
+    fin: FinanceiroSnapshot, scope: dict[int, FinAtendimento], inicio: date | None, fim: date | None
+) -> dict[str, Any]:
     por_status: dict[str, dict[str, Any]] = {}
     for a in scope.values():
         item = por_status.setdefault(
             a.status or "Status não informado",
-            {"status": a.status or "Status não informado", "atendimentos": 0, "com_valor": 0, "vlr_financeiro": 0.0, "vlr_economico": 0.0},
+            {
+                "status": a.status or "Status não informado",
+                "atendimentos": 0,
+                "com_valor": 0,
+                "vlr_financeiro": 0.0,
+                "vlr_economico": 0.0,
+                "com_estimada": 0,
+                "receita_estimada": 0.0,
+            },
         )
         item["atendimentos"] += 1
         if a.vlr_financeiro is not None:
@@ -649,17 +659,27 @@ def _valores_payload(scope: dict[int, FinAtendimento], inicio: date | None, fim:
             item["vlr_financeiro"] += a.vlr_financeiro
         if a.vlr_economico is not None:
             item["vlr_economico"] += a.vlr_economico
+        if a.receita_estimada is not None:
+            item["com_estimada"] += 1
+            item["receita_estimada"] += a.receita_estimada
     status_rows = [
-        {**v, "vlr_financeiro": _round(v["vlr_financeiro"]), "vlr_economico": _round(v["vlr_economico"])}
+        {
+            **v,
+            "vlr_financeiro": _round(v["vlr_financeiro"]),
+            "vlr_economico": _round(v["vlr_economico"]),
+            "receita_estimada": _round(v["receita_estimada"]),
+        }
         for v in por_status.values()
     ]
-    status_rows.sort(key=lambda x: (-x["vlr_financeiro"], -x["atendimentos"]))
+    status_rows.sort(key=lambda x: (-x["atendimentos"], x["status"]))
 
     aceitos = [a for a in scope.values() if _in_period(a.data_aceitacao, inicio, fim)]
     com_valor = [a for a in aceitos if a.vlr_financeiro is not None]
+    com_estimada = [a for a in aceitos if a.receita_estimada is not None]
     return {
         "atendimentos": len(scope),
         "com_valor": sum(1 for a in scope.values() if a.vlr_financeiro is not None),
+        "com_estimada": sum(1 for a in scope.values() if a.receita_estimada is not None),
         "por_status": status_rows,
         "aceitos_no_periodo": {
             "atendimentos": len(aceitos),
@@ -667,7 +687,46 @@ def _valores_payload(scope: dict[int, FinAtendimento], inicio: date | None, fim:
             "vlr_financeiro": _round(sum(a.vlr_financeiro or 0.0 for a in com_valor)),
             "vlr_economico": _round(sum(a.vlr_economico or 0.0 for a in aceitos if a.vlr_economico is not None)),
             "serie": _monthly([(a.data_aceitacao, a.vlr_financeiro or 0.0) for a in com_valor if a.data_aceitacao], inicio, fim),
+            "com_estimada": len(com_estimada),
+            "receita_estimada": _round(sum(a.receita_estimada or 0.0 for a in com_estimada)),
+            "serie_estimada": _monthly(
+                [(a.data_aceitacao, a.receita_estimada or 0.0) for a in com_estimada if a.data_aceitacao], inicio, fim
+            ),
         },
+        "estimada_diagnostico": _estimada_diagnostico(fin, scope),
+    }
+
+
+def _estimada_diagnostico(fin: FinanceiroSnapshot, scope: dict[int, FinAtendimento]) -> dict[str, Any]:
+    """Agregados para verificar a semântica de `numerodereceitaestimada` (sem valores individuais)."""
+    registrada: dict[int, float] = {}
+    for r in fin.receitas:
+        if r.atendimento_id in scope and r.valor is not None:
+            registrada[r.atendimento_id] = registrada.get(r.atendimento_id, 0.0) + r.valor
+    valores = [a.receita_estimada for a in scope.values() if a.receita_estimada is not None]
+    positivos = sorted(v for v in valores if v > 0)
+    igual = maior = menor = 0
+    for atd_id, total in registrada.items():
+        est = scope[atd_id].receita_estimada
+        if est is None or est <= 0:
+            continue
+        if abs(est - total) <= max(1.0, 0.01 * abs(total)):
+            igual += 1
+        elif est > total:
+            maior += 1
+        else:
+            menor += 1
+    return {
+        "atendimentos_com_campo": len(valores),
+        "zerados": len(valores) - len(positivos),
+        "positivos_ate_10": sum(1 for v in positivos if v <= 10),
+        "inteiros": sum(1 for v in positivos if float(v).is_integer()),
+        "mediana_positivos": _round(positivos[len(positivos) // 2]) if positivos else None,
+        "atendimentos_com_registrada": len(registrada),
+        "comparados": igual + maior + menor,
+        "igual_registrada": igual,
+        "maior_que_registrada": maior,
+        "menor_que_registrada": menor,
     }
 
 
