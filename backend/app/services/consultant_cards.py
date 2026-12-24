@@ -21,7 +21,7 @@ from app.services.simple_store import (
 
 NO_SEGMENT = "__geral__"
 
-API_BUILD_ID = "2.7.0-indicadores-gerenciais"
+API_BUILD_ID = "2.7.1-financeiro"
 
 
 @dataclass

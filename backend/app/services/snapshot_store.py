@@ -28,6 +28,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from app.services.deadline import today_sao_paulo
+from app.services.financeiro import FinanceiroSnapshot, FinAtendimento, FinReceita
 from app.services.producao_hours import (
     apropriacao_date_sp,
     atendimento_id_from_row,
@@ -115,6 +116,27 @@ _ROW_ATTR = {
     "producao_apropriada": "producao",
     "responsaveis_estimados": "responsaveis",
 }
+
+# Tabelas financeiras (opcionais): fora de _COLUMNS para não alterar o contrato do backup.
+_FIN_COLUMNS: dict[str, tuple[str, ...]] = {
+    "fin_atendimentos": (
+        "atendimento_id",
+        "status",
+        "produto_id",
+        "produto_nome",
+        "titulo",
+        "empresa_key",
+        "empresa_nome",
+        "data_aceitacao",
+        "data_conclusao",
+        "vlr_financeiro",
+        "vlr_economico",
+        "receita_estimada",
+        "valor_hora",
+    ),
+    "fin_receitas": ("receita_id", "atendimento_id", "data", "valor", "condicao_pagamento", "origem"),
+}
+_FIN_DATE_COLUMNS = frozenset({"data_aceitacao", "data_conclusao", "data"})
 
 
 def _as_int(value: Any) -> int | None:
@@ -234,13 +256,107 @@ def validate_sgt_rows(rows: SnapshotRows) -> None:
 
 
 def _copy_rows(cur: psycopg.Cursor, table: str, run_id: int, rows: Iterable[tuple]) -> int:
-    cols = ("sync_run_id",) + _COLUMNS[table]
+    cols = ("sync_run_id",) + (_COLUMNS.get(table) or _FIN_COLUMNS[table])
     count = 0
     with cur.copy(f"COPY {table} ({', '.join(cols)}) FROM STDIN") as copy:
         for row in rows:
             copy.write_row((run_id, *row))
             count += 1
     return count
+
+
+def financeiro_rows(fin: FinanceiroSnapshot) -> dict[str, list[tuple]]:
+    """Linhas das tabelas financeiras (datas como `date`)."""
+    atendimentos = [
+        (
+            a.atendimento_id,
+            a.status,
+            a.produto_id,
+            a.produto_nome,
+            a.titulo,
+            a.empresa_key,
+            a.empresa_nome,
+            _as_date(a.data_aceitacao),
+            _as_date(a.data_conclusao),
+            a.vlr_financeiro,
+            a.vlr_economico,
+            a.receita_estimada,
+            a.valor_hora,
+        )
+        for a in fin.atendimentos
+    ]
+    receitas = [
+        (r.receita_id, r.atendimento_id, _as_date(r.data), r.valor, r.condicao_pagamento, r.origem)
+        for r in fin.receitas
+    ]
+    return {"fin_atendimentos": atendimentos, "fin_receitas": receitas}
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if isinstance(value, date) else value
+
+
+def financeiro_from_rows(
+    tables: dict[str, list[Any]], fontes: dict[str, Any]
+) -> FinanceiroSnapshot:
+    atendimentos = [
+        FinAtendimento(
+            atendimento_id=int(r[0]),
+            status=r[1],
+            produto_id=r[2],
+            produto_nome=r[3],
+            titulo=r[4],
+            empresa_key=r[5],
+            empresa_nome=r[6],
+            data_aceitacao=_iso(r[7]),
+            data_conclusao=_iso(r[8]),
+            vlr_financeiro=r[9],
+            vlr_economico=r[10],
+            receita_estimada=r[11],
+            valor_hora=r[12],
+        )
+        for r in tables.get("fin_atendimentos") or []
+    ]
+    receitas = [
+        FinReceita(
+            receita_id=int(r[0]),
+            atendimento_id=int(r[1]),
+            data=_iso(r[2]),
+            valor=r[3],
+            condicao_pagamento=r[4],
+            origem=r[5],
+        )
+        for r in tables.get("fin_receitas") or []
+    ]
+    return FinanceiroSnapshot(atendimentos=atendimentos, receitas=receitas, fontes=dict(fontes or {}))
+
+
+def financeiro_integrity(block: dict[str, Any]) -> dict[str, Any]:
+    tables = block.get("tables") or {}
+    canonical = json.dumps(
+        {"tables": tables, "fontes": block.get("fontes") or {}},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return {
+        "row_counts": {t: len(tables.get(t) or []) for t in _FIN_COLUMNS},
+        "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+    }
+
+
+def _financeiro_from_backup(block: Any) -> FinanceiroSnapshot:
+    if not isinstance(block, dict) or not isinstance(block.get("tables"), dict):
+        raise SnapshotValidationError("Bloco financeiro do backup inválido.")
+    tables = block["tables"]
+    for table, cols in _FIN_COLUMNS.items():
+        rows = tables.get(table)
+        if not isinstance(rows, list) or any(not isinstance(r, list) or len(r) != len(cols) for r in rows):
+            raise SnapshotValidationError(f"Backup financeiro inválido: {table}.")
+    if block.get("integrity") != financeiro_integrity(block):
+        raise SnapshotValidationError("Backup financeiro corrompido: integridade divergente.")
+    fontes = block.get("fontes")
+    return financeiro_from_rows(tables, fontes if isinstance(fontes, dict) else {})
 
 
 def _utc(value: str | None) -> datetime | None:
@@ -328,9 +444,45 @@ class SnapshotStore:
             written = self._write_rows(conn, run_id, rows)
             if written != expected:
                 raise SnapshotValidationError(f"Contagem divergente na gravação: {written} != {expected}.")
-            self._activate(conn, run_id, stats=state.stats, counts=written, synced_at=state.synced_at)
+            counts = {**written, **self._write_financeiro_isolated(conn, run_id, raw.financeiro)}
+            self._activate(conn, run_id, stats=state.stats, counts=counts, synced_at=state.synced_at)
         self._apply_retention(conn)
+        return counts
+
+    def _write_financeiro(self, conn: psycopg.Connection, run_id: int, fin: FinanceiroSnapshot) -> dict[str, int]:
+        rows = financeiro_rows(fin)
+        written: dict[str, int] = {}
+        with conn.cursor() as cur:
+            for table in _FIN_COLUMNS:
+                written[table] = _copy_rows(cur, table, run_id, rows[table])
+        if written != {t: len(r) for t, r in rows.items()}:
+            raise SnapshotValidationError("Contagem divergente na gravação financeira.")
+        conn.execute(
+            "INSERT INTO fin_fontes (sync_run_id, fontes) VALUES (%s, %s)",
+            (run_id, Jsonb(fin.fontes or {})),
+        )
         return written
+
+    def _write_financeiro_isolated(self, conn: psycopg.Connection, run_id: int, fin: Any) -> dict[str, int]:
+        """Grava o financeiro em savepoint: uma falha aqui não impede a ativação do snapshot."""
+        if not isinstance(fin, FinanceiroSnapshot):
+            return {}
+        try:
+            with conn.transaction():
+                return self._write_financeiro(conn, run_id, fin)
+        except (psycopg.Error, SnapshotValidationError, TypeError, ValueError) as exc:
+            logger.exception("Falha ao gravar dados financeiros (snapshot principal preservado)")
+            # Mesmo objeto do estado em memória: a consulta pública também deixa de exibi-lo.
+            fin.fontes["gravacao"] = {"estado": "erro", "detalhe": f"Falha ao gravar ({exc.__class__.__name__})."}
+        try:
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO fin_fontes (sync_run_id, fontes) VALUES (%s, %s)",
+                    (run_id, Jsonb(fin.fontes)),
+                )
+        except psycopg.Error:
+            logger.exception("Falha ao registrar o diagnóstico financeiro")
+        return {}
 
     def _write_rows(self, conn: psycopg.Connection, run_id: int, rows: SnapshotRows) -> dict[str, int]:
         written: dict[str, int] = {}
@@ -587,7 +739,31 @@ class SnapshotStore:
         state.synced_at = active["synced_at"]
         state.sync_run_id = run_id
         state.launch_coverage_start = window_start.isoformat()
+        state.financeiro = self._load_financeiro(conn, run_id)
         return state
+
+    def _load_financeiro(self, conn: psycopg.Connection, run_id: int) -> FinanceiroSnapshot | None:
+        """Financeiro do snapshot; None quando a execução não tem coleta financeira."""
+        try:
+            with conn.transaction():
+                if conn.execute("SELECT to_regclass('public.fin_fontes')").fetchone()[0] is None:
+                    return None
+                row = conn.execute(
+                    "SELECT fontes FROM fin_fontes WHERE sync_run_id = %s", (run_id,)
+                ).fetchone()
+                if row is None:
+                    return None
+                tables = {
+                    table: conn.execute(
+                        f"SELECT {', '.join(cols)} FROM {table} WHERE sync_run_id = %s ORDER BY {cols[0]}",
+                        (run_id,),
+                    ).fetchall()
+                    for table, cols in _FIN_COLUMNS.items()
+                }
+        except psycopg.Error:
+            logger.exception("Falha ao carregar dados financeiros (demais dados preservados)")
+            return None
+        return financeiro_from_rows(tables, dict(row[0] or {}))
 
     # ------------------------------------------------------------ backup lógico
     def export_run(self, conn: psycopg.Connection, run_id: int | None = None) -> dict[str, Any]:
@@ -642,6 +818,17 @@ class SnapshotStore:
                 [v.isoformat() if isinstance(v, date) else v for v in r] for r in rows
             ]
         payload["integrity"] = tables_integrity(payload["tables"])
+        fin = self._load_financeiro(conn, run_id)
+        if fin is not None:
+            block: dict[str, Any] = {
+                "tables": {
+                    table: [[_iso(v) for v in r] for r in rows]
+                    for table, rows in financeiro_rows(fin).items()
+                },
+                "fontes": fin.fontes,
+            }
+            block["integrity"] = financeiro_integrity(block)
+            payload["financeiro"] = block
         return payload
 
     def restore_backup(self, conn: psycopg.Connection, payload: dict[str, Any]) -> int:
@@ -683,9 +870,12 @@ class SnapshotStore:
                     verify_tables_integrity(tables, payload.get("integrity"))
                     rows = _rows_from_backup(tables)
                     validate_sgt_rows(rows)
+                    fin = _financeiro_from_backup(payload["financeiro"]) if "financeiro" in payload else None
                     counts = self._write_rows(conn, run_id, rows)
                     if counts != rows.counts():
                         raise SnapshotValidationError("Contagem divergente na restauração.")
+                    if fin is not None:
+                        counts = {**counts, **self._write_financeiro(conn, run_id, fin)}
                 self._activate(
                     conn,
                     run_id,

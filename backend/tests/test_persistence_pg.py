@@ -680,3 +680,105 @@ def test_importacao_excel_persistida(runtime_factory, fresh_db):
     state = get_state()
     assert state.sync_run_id == run_id and state.source_kind == "excel"
     assert {e.nome for e in state.employees} == {"Ana Silva"}
+
+
+# ------------------------------------------------------------------ financeiro
+
+
+def _raw_financeiro() -> SgtRawData:
+    from app.services.financeiro import FinanceiroSnapshot, FinAtendimento, FinReceita
+
+    raw = _raw()
+    raw.financeiro = FinanceiroSnapshot(
+        atendimentos=[
+            FinAtendimento(100, "Aceito/Em execução", "869", "NOVO B+P MANUFATURA ENXUTA", None,
+                           "10000000000110", "Alfa", "2026-01-20", None, 12000.0, 3000.0, None, False),
+            FinAtendimento(300, "Concluído", "873", "SMART FACTORY", "Título", None, None,
+                           None, "2026-02-01", None, None, None, None),
+        ],
+        receitas=[
+            FinReceita(1, 100, "2026-02-10", 1000.0, "À vista", None),
+            FinReceita(2, 300, None, 250.5, None, "Integração"),
+        ],
+        fontes={"receita_faturamento": {"estado": "ok", "registros": 2}},
+    )
+    return raw
+
+
+def _fin_view(state):
+    fin = state.financeiro
+    return fin.atendimentos, fin.receitas, fin.fontes
+
+
+def test_financeiro_persiste_recarrega_e_restaura(runtime_factory, fresh_db):
+    rt = runtime_factory()
+    set_runtime(rt)
+    rt.startup(background=False)
+    raw = _raw_financeiro()
+    expected = (raw.financeiro.atendimentos, raw.financeiro.receitas, raw.financeiro.fontes)
+    run_id = _publish(rt, raw)
+    cards_before = _cards_view(get_state())
+    assert _count(fresh_db, "SELECT count(*) FROM fin_receitas WHERE sync_run_id=%s", run_id) == 2
+    rt.shutdown()
+    set_runtime(None)
+    clear_state()
+
+    rt2 = runtime_factory()
+    set_runtime(rt2)
+    rt2.startup(background=False)
+    assert _fin_view(get_state()) == expected
+    assert _cards_view(get_state()) == cards_before
+    with TestClient(app) as c:
+        body = c.get("/api/financeiro", params={"inicio": "2026-01-01", "fim": "2026-12-31"}).json()
+    assert body["disponivel"] is True and body["receita"]["total"] == 1000.0
+
+    with psycopg.connect(fresh_db) as conn:
+        payload = rt2.store.export_run(conn)
+    assert set(payload["tables"]) == set(snapshot_module._COLUMNS)
+    assert payload["financeiro"]["integrity"]["row_counts"] == {"fin_atendimentos": 2, "fin_receitas": 2}
+    assert _admin_tool().verify_backup_bytes(encode_backup(payload))["financeiro_linhas"] == {
+        "fin_atendimentos": 2,
+        "fin_receitas": 2,
+    }
+
+    tampered = decode_backup(encode_backup(payload))
+    tampered["financeiro"]["tables"]["fin_receitas"][0][3] = 9_999_999.0
+    with psycopg.connect(fresh_db) as conn:
+        with pytest.raises(SnapshotValidationError, match="financeiro"):
+            rt2.store.restore_backup(conn, tampered)
+    with pytest.raises(_admin_tool().AdminError):
+        _admin_tool().verify_backup_bytes(encode_backup(tampered))
+
+    with psycopg.connect(fresh_db) as conn:
+        restored = rt2.store.restore_backup(conn, decode_backup(encode_backup(payload)))
+        assert rt2.store.load_active_state(conn).financeiro is not None
+    assert _count(fresh_db, "SELECT count(*) FROM fin_atendimentos WHERE sync_run_id=%s", restored) == 2
+    with psycopg.connect(fresh_db) as conn:
+        assert _fin_view(rt2.store.load_active_state(conn)) == expected
+
+    # Backup sem bloco financeiro (formato anterior) continua restaurável, sem financeiro.
+    legacy = decode_backup(encode_backup(payload))
+    del legacy["financeiro"]
+    with psycopg.connect(fresh_db) as conn:
+        rt2.store.restore_backup(conn, legacy)
+        assert rt2.store.load_active_state(conn).financeiro is None
+
+
+def test_falha_na_gravacao_financeira_preserva_snapshot(runtime_factory, fresh_db):
+    from app.services.financeiro import FinAtendimento
+
+    rt = runtime_factory()
+    set_runtime(rt)
+    rt.startup(background=False)
+    raw = _raw_financeiro()
+    duplicate = raw.financeiro.atendimentos[0]
+    raw.financeiro.atendimentos.append(FinAtendimento(**{**duplicate.__dict__}))  # viola a chave primária
+    run_id = _publish(rt, raw)
+    assert _count(fresh_db, "SELECT id FROM sync_runs WHERE is_active") == run_id
+    assert _count(fresh_db, "SELECT count(*) FROM atendimentos WHERE sync_run_id=%s", run_id) == 3
+    assert _count(fresh_db, "SELECT count(*) FROM fin_atendimentos WHERE sync_run_id=%s", run_id) == 0
+    with psycopg.connect(fresh_db) as conn:
+        state = rt.store.load_active_state(conn)
+    assert state.financeiro.fontes["gravacao"]["estado"] == "erro"
+    with TestClient(app) as c:
+        assert c.get("/api/financeiro").json()["disponivel"] is False

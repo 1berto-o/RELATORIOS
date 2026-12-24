@@ -84,6 +84,8 @@ class AppState:
     # Data (SP) a partir da qual há lançamentos de atendimentos fora do escopo elegível
     # (snapshot recarregado do PostgreSQL); None = todos os lançamentos coletados.
     launch_coverage_start: str | None = None
+    # Dados financeiros do SGT (FinanceiroSnapshot); None = snapshot sem coleta financeira.
+    financeiro: Any = None
     # Derivados calculados sob demanda para o estado publicado (não persistidos).
     derived_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 

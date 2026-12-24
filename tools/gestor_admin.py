@@ -52,6 +52,7 @@ BACKUP_TABLES = (
     "producao_apropriada",
     "responsaveis_estimados",
 )
+BACKUP_FIN_TABLES = ("fin_atendimentos", "fin_receitas")
 
 
 class AdminError(RuntimeError):
@@ -174,8 +175,30 @@ def verify_backup_bytes(data: bytes) -> dict:
         raise AdminError("Backup corrompido: contagem de linhas divergente.")
     if integrity.get("sha256") != hashlib.sha256(canonical.encode("utf-8")).hexdigest():
         raise AdminError("Backup corrompido: sha256 divergente.")
+    if "financeiro" in payload:
+        summary["financeiro_linhas"] = _verify_financeiro_block(payload["financeiro"])
     summary["integridade"] = "verificada"
     return summary
+
+
+def _verify_financeiro_block(block: object) -> dict:
+    """Bloco financeiro opcional: mesmas regras de integridade do servidor."""
+    if not isinstance(block, dict) or not isinstance(block.get("tables"), dict):
+        raise AdminError("Bloco financeiro do backup inválido.")
+    tables = block["tables"]
+    if any(not isinstance(tables.get(t), list) for t in BACKUP_FIN_TABLES):
+        raise AdminError("Bloco financeiro do backup incompleto.")
+    counts = {t: len(tables[t]) for t in BACKUP_FIN_TABLES}
+    canonical = json.dumps(
+        {"tables": tables, "fontes": block.get("fontes") or {}},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    expected = {"row_counts": counts, "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest()}
+    if block.get("integrity") != expected:
+        raise AdminError("Backup financeiro corrompido: integridade divergente.")
+    return counts
 
 
 def _print(obj) -> None:
