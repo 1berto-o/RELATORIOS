@@ -736,7 +736,8 @@ def test_financeiro_persiste_recarrega_e_restaura(runtime_factory, fresh_db):
         payload = rt2.store.export_run(conn)
     assert set(payload["tables"]) == set(snapshot_module._COLUMNS)
     assert payload["financeiro"]["integrity"]["row_counts"] == {"fin_atendimentos": 2, "fin_receitas": 2}
-    assert _admin_tool().verify_backup_bytes(encode_backup(payload))["financeiro_linhas"] == {
+    admin_tool = _admin_tool()
+    assert admin_tool.verify_backup_bytes(encode_backup(payload))["financeiro_linhas"] == {
         "fin_atendimentos": 2,
         "fin_receitas": 2,
     }
@@ -746,8 +747,8 @@ def test_financeiro_persiste_recarrega_e_restaura(runtime_factory, fresh_db):
     with psycopg.connect(fresh_db) as conn:
         with pytest.raises(SnapshotValidationError, match="financeiro"):
             rt2.store.restore_backup(conn, tampered)
-    with pytest.raises(_admin_tool().AdminError):
-        _admin_tool().verify_backup_bytes(encode_backup(tampered))
+    with pytest.raises(admin_tool.AdminError):
+        admin_tool.verify_backup_bytes(encode_backup(tampered))
 
     with psycopg.connect(fresh_db) as conn:
         restored = rt2.store.restore_backup(conn, decode_backup(encode_backup(payload)))
