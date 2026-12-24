@@ -96,6 +96,25 @@ def test_frontend_limpeza_e_nomenclatura_cr_consultor():
     assert '"Funcionários"' not in indicators
 
 
+def test_indicadores_sem_grafico_de_evolucao_e_textos_redundantes():
+    src = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    indicators = (src / "Indicators.tsx").read_text(encoding="utf-8")
+    css = (src / "styles.css").read_text(encoding="utf-8")
+
+    # Gráfico "Evolução das horas apropriadas" / "Horas por período" removido da interface.
+    assert "Evolução das horas apropriadas" not in indicators
+    assert "Horas por período" not in indicators
+    assert "EvolutionChart" not in indicators
+    assert "LineChart" not in indicators
+    assert ".ind-trend" not in css
+    assert ".ind-chart-mini" not in css
+
+    # Textos redundantes nos cards da visão geral.
+    assert "sem consultor identificado" not in indicators
+    assert "com apropriação`" not in indicators
+    assert "Horas e participação no total" not in indicators
+
+
 def test_mobile_css_single_consultant_column():
     css = (
         Path(__file__).resolve().parents[2] / "frontend" / "src" / "styles.css"

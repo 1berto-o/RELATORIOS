@@ -5,8 +5,6 @@ import {
   CartesianGrid,
   Cell,
   LabelList,
-  Line,
-  LineChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -19,8 +17,6 @@ import {
   fetchStatus,
   type IndAgg,
   type IndAtendimento,
-  type IndEvolucao,
-  type IndEvolucaoPonto,
   type IndFiltro,
   type IndFuncionario,
   type IndFuncionarioDetalhe,
@@ -57,14 +53,6 @@ const PRESETS: Array<{ id: Preset; label: string }> = [
   { id: "tudo", label: "Todo o histórico" },
   { id: "custom", label: "Personalizado" },
 ];
-
-const GRANULARIDADE: Record<string, string> = { dia: "por dia", semana: "por semana", mes: "por mês" };
-const UNIDADE: Record<string, string> = { dia: "dia", semana: "semana", mes: "mês" };
-const ULTIMO_COMPLETO: Record<string, string> = {
-  dia: "Último dia completo",
-  semana: "Última semana completa",
-  mes: "Último mês completo",
-};
 
 function shiftIso(iso: string, days: number): string {
   const d = new Date(`${iso}T00:00:00Z`);
@@ -126,15 +114,6 @@ function fmtDateTime(iso: string | null | undefined): string | null {
 
 function fmtWeekday(iso: string): string {
   return new Date(`${iso.slice(0, 10)}T12:00:00Z`).toLocaleDateString("pt-BR", { weekday: "long", timeZone: "UTC" });
-}
-
-function periodTitle(gran: IndEvolucao["granularidade"], iso: string): string {
-  if (gran === "semana") return `Semana iniciada em ${fmtDate(iso)}`;
-  if (gran === "mes") {
-    const label = new Date(`${iso.slice(0, 10)}T12:00:00Z`).toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
-    return label.charAt(0).toUpperCase() + label.slice(1);
-  }
-  return `${fmtDate(iso)} · ${fmtWeekday(iso)}`;
 }
 
 const PARTICULAS = new Set(["DE", "DA", "DO", "DAS", "DOS", "E"]);
@@ -377,207 +356,6 @@ function Segmented<T extends string>({
   );
 }
 
-// ------------------------------------------------------------------- evolução
-
-type Trend = {
-  media: number | null;
-  pico: IndEvolucaoPonto | null;
-  ultimo: IndEvolucaoPonto | null;
-  variacao: number | null;
-};
-
-function trendStats(serie: IndEvolucaoPonto[]): Trend {
-  const complete = serie.filter((p) => !p.parcial);
-  const media = complete.length >= 3 ? complete.reduce((s, p) => s + p.horas, 0) / complete.length : null;
-  const pico = serie.reduce<IndEvolucaoPonto | null>((best, p) => (p.horas > (best?.horas ?? 0) ? p : best), null);
-  const ultimo = complete.length >= 2 ? complete[complete.length - 1] : null;
-  const anterior = complete.length >= 2 ? complete[complete.length - 2] : null;
-  const variacao = ultimo && anterior && anterior.horas > 0 ? ((ultimo.horas - anterior.horas) / anterior.horas) * 100 : null;
-  return { media, pico, ultimo, variacao };
-}
-
-function EvolutionChart({
-  evolucao,
-  hoursAvailable,
-  split = false,
-  syncId,
-}: {
-  evolucao: IndEvolucao;
-  hoursAvailable: boolean;
-  split?: boolean;
-  syncId: string;
-}) {
-  if (!hoursAvailable) return <p className="ind-muted">Horas apropriadas indisponíveis nesta fonte de dados.</p>;
-  const serie = evolucao.serie;
-  const total = serie.reduce((s, p) => s + p.horas, 0);
-  if (serie.length === 0 || total === 0) return <p className="ind-empty-inline">Sem apropriações no período selecionado.</p>;
-  const unidade = UNIDADE[evolucao.granularidade ?? ""] ?? "período";
-  const trend = trendStats(serie);
-  const partial = serie.filter((p) => p.parcial).map((p) => p.rotulo);
-  const fewPoints = serie.length < 3;
-  const yHoras = axisScale(Math.max(...serie.map((p) => p.horas)));
-  const yAtend = axisScale(Math.max(...serie.map((p) => p.atendimentos_com_apropriacao)), 3);
-  // Períodos incompletos ficam fora da linha contínua (tracejado), para não parecerem queda.
-  const linha = serie.map((p, i) => ({
-    ...p,
-    atend_completo: p.parcial ? null : p.atendimentos_com_apropriacao,
-    atend_parcial: p.parcial || serie[i - 1]?.parcial || serie[i + 1]?.parcial ? p.atendimentos_com_apropriacao : null,
-  }));
-  const showDots = serie.length <= 16;
-  const partialDot = (props: { cx?: number; cy?: number; index?: number; payload?: IndEvolucaoPonto }) =>
-    props.payload?.parcial && props.cx != null && props.cy != null ? (
-      <circle key={`pd-${props.index}`} cx={props.cx} cy={props.cy} r={2.6} fill="#fff" stroke={COLOR.line} strokeWidth={1.2} />
-    ) : (
-      <g key={`pd-${props.index}`} />
-    );
-
-  return (
-    <div className="ind-evolution">
-      {!fewPoints ? (
-        <ul className="ind-trend">
-          {trend.media != null ? (
-            <li>
-              <span>Média por {unidade}</span>
-              <strong>{fmtNum(trend.media)} h</strong>
-            </li>
-          ) : null}
-          {trend.pico ? (
-            <li>
-              <span>Maior volume</span>
-              <strong>
-                {fmtNum(trend.pico.horas)} h <small>({trend.pico.rotulo})</small>
-              </strong>
-            </li>
-          ) : null}
-          {trend.ultimo ? (
-            <li>
-              <span>{ULTIMO_COMPLETO[evolucao.granularidade ?? ""] ?? "Último período completo"}</span>
-              <strong>
-                {fmtNum(trend.ultimo.horas)} h{" "}
-                {trend.variacao != null ? (
-                  <small className={trend.variacao >= 0 ? "up" : "down"}>
-                    {trend.variacao >= 0 ? "+" : "−"}
-                    {fmtNum(Math.abs(trend.variacao), 0)}% vs anterior
-                  </small>
-                ) : null}
-              </strong>
-            </li>
-          ) : null}
-        </ul>
-      ) : null}
-
-      <div className="ind-chart">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={serie} syncId={syncId} margin={{ top: 12, right: 8, bottom: 0, left: -6 }} barCategoryGap="18%">
-            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={COLOR.grid} />
-            <XAxis dataKey="rotulo" hide />
-            <YAxis tick={AXIS_TICK} width={48} tickFormatter={fmtAxis} axisLine={false} tickLine={false} domain={yHoras.domain} ticks={yHoras.ticks} />
-            <Tooltip
-              cursor={CURSOR}
-              content={({ active, payload }) => {
-                const p = active ? (payload?.[0]?.payload as IndEvolucaoPonto | undefined) : undefined;
-                if (!p) return null;
-                const rows: Array<[string, ReactNode, string?]> = [["Horas apropriadas", `${fmtNum(p.horas)} h`, COLOR.hours]];
-                if (split) {
-                  rows.push(["Como responsável", `${fmtNum(p.horas_responsavel)} h`]);
-                  rows.push(["Como participante", `${fmtNum(p.horas_participante)} h`, COLOR.part]);
-                }
-                rows.push(["Lançamentos", fmtNum(p.lancamentos, 0)]);
-                rows.push(["Atendimentos com apropriação", fmtNum(p.atendimentos_com_apropriacao, 0)]);
-                return (
-                  <TipBox
-                    title={periodTitle(evolucao.granularidade, p.periodo)}
-                    rows={rows}
-                    foot={p.parcial ? "Período incompleto pelo recorte selecionado." : undefined}
-                  />
-                );
-              }}
-            />
-            {trend.media != null ? (
-              <ReferenceLine
-                y={trend.media}
-                stroke={COLOR.line}
-                strokeDasharray="4 4"
-                strokeOpacity={0.55}
-                label={{ value: "média", position: "insideTopRight", fontSize: 10, fill: COLOR.axis }}
-              />
-            ) : null}
-            {split ? (
-              <>
-                <Bar dataKey="horas_responsavel" name="Como responsável" stackId="h" fill={COLOR.hours} maxBarSize={48}>
-                  {serie.map((p) => (
-                    <Cell key={p.periodo} fillOpacity={p.parcial ? 0.45 : 1} />
-                  ))}
-                </Bar>
-                <Bar dataKey="horas_participante" name="Como participante" stackId="h" fill={COLOR.part} maxBarSize={48} radius={[3, 3, 0, 0]}>
-                  {serie.map((p) => (
-                    <Cell key={p.periodo} fillOpacity={p.parcial ? 0.45 : 1} />
-                  ))}
-                </Bar>
-              </>
-            ) : (
-              <Bar dataKey="horas" name="Horas apropriadas" fill={COLOR.hours} maxBarSize={48} radius={[3, 3, 0, 0]}>
-                {serie.map((p) => (
-                  <Cell key={p.periodo} fillOpacity={p.parcial ? 0.45 : 1} />
-                ))}
-              </Bar>
-            )}
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-      <p className="ind-mini-label">Atendimentos com apropriação</p>
-      <div className="ind-chart-mini">
-        <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={linha} syncId={syncId} margin={{ top: 6, right: 8, bottom: 0, left: -6 }}>
-            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={COLOR.grid} />
-            <XAxis dataKey="rotulo" tick={AXIS_TICK} minTickGap={14} tickLine={false} />
-            <YAxis tick={AXIS_TICK} width={48} axisLine={false} tickLine={false} domain={yAtend.domain} ticks={yAtend.ticks} interval={0} />
-            <Tooltip cursor={{ stroke: COLOR.grid }} content={() => null} />
-            <Line
-              type="linear"
-              dataKey="atend_parcial"
-              stroke={COLOR.line}
-              strokeOpacity={0.5}
-              strokeWidth={1.4}
-              strokeDasharray="3 3"
-              dot={showDots ? partialDot : false}
-              activeDot={false}
-              isAnimationActive={false}
-            />
-            <Line
-              type="linear"
-              dataKey="atend_completo"
-              stroke={COLOR.line}
-              strokeWidth={1.6}
-              dot={showDots ? { r: 2 } : false}
-              isAnimationActive={false}
-            />
-          </LineChart>
-        </ResponsiveContainer>
-      </div>
-      <div className="ind-chart-legend">
-        <span>
-          <i style={{ background: COLOR.hours }} />
-          {split ? "Como responsável" : `Horas apropriadas ${GRANULARIDADE[evolucao.granularidade ?? ""] ?? ""}`}
-        </span>
-        {split ? (
-          <span>
-            <i style={{ background: COLOR.part }} />
-            Como participante
-          </span>
-        ) : null}
-        {partial.length > 0 ? (
-          <span>
-            <i style={{ background: COLOR.hours, opacity: 0.45 }} />
-            Período incompleto ({partial.join(", ")})
-          </span>
-        ) : null}
-      </div>
-      {fewPoints ? <p className="ind-note">Poucos períodos no recorte para avaliar tendência.</p> : null}
-    </div>
-  );
-}
-
 function AttendanceList({
   rows,
   kind,
@@ -614,9 +392,9 @@ function AttendanceList({
   );
 }
 
+/** Só sinaliza quando a lista está truncada; o total já aparece no título do painel. */
 function shownOf(shown: number, total: number, label: string): string | undefined {
-  if (total === 0) return undefined;
-  return total > shown ? `${shown} de ${total} · ${label}` : label;
+  return total > shown ? `${shown} de ${total} · ${label}` : undefined;
 }
 
 function coverageNote(disp: IndicadoresResp["disponibilidade"]): string | null {
@@ -649,18 +427,16 @@ function Overview({
         <Kpi
           label="Atendimentos em execução"
           value={fmtNum(g.atendimentos, 0)}
-          detail={`${plural(g.empresas, "empresa", "empresas")} · ${g.sem_consultor} sem consultor identificado`}
+          detail={plural(g.empresas, "empresa", "empresas")}
         />
         <Kpi
           label="Dentro do prazo"
           value={fmtPct(g.prazo.pct_dentro_prazo)}
-          detail={`${plural(g.prazo.atrasado, "atrasado", "atrasados")} · ${plural(g.prazo.proximo, "próximo", "próximos")} do vencimento`}
           tone={g.prazo.atrasado > 0 ? "late" : "ok"}
         />
         <Kpi
           label="Dentro da meta de horas"
           value={hours ? fmtPct(g.meta.pct_dentro_meta) : "Indisponível"}
-          detail={hours ? `${plural(g.meta.excedido, "excedeu", "excederam")} · base ${g.meta.avaliaveis} com apropriação` : undefined}
           tone={g.meta.excedido > 0 ? "warn" : undefined}
         />
         <Kpi
@@ -674,10 +450,6 @@ function Overview({
           tone={g.dias_excesso > 0 ? "late" : undefined}
         />
       </div>
-
-      <Panel title="Evolução das horas apropriadas">
-        <EvolutionChart evolucao={data.evolucao} hoursAvailable={hours} syncId="ind-geral" />
-      </Panel>
 
       <div className="ind-grid-2">
         <Panel title="Prazo dos atendimentos" note="Posição atual">
@@ -893,8 +665,10 @@ function Sectors({
             setShowAll(false);
           }}
         />
-        {level === "grupos" && rows.length === 1 ? (
-          <p className="ind-note">Selecione mais CRs no filtro “CR” para comparar.</p>
+        {level === "grupos" ? (
+          <p className="ind-note">
+            {rows.length === 1 ? "Selecione mais CRs no filtro “CR” para comparar." : "CRs se sobrepõem (ex.: CPP abrange B+P e Construção)."}
+          </p>
         ) : null}
       </div>
 
@@ -912,13 +686,7 @@ function Sectors({
       <div className="ind-grid-2">
         <Panel
           title={`Situação de prazo por ${nivel}`}
-          note={
-            mode === "proporcao"
-              ? "Entre parênteses, o total de atendimentos"
-              : level === "grupos"
-                ? "CRs se sobrepõem (ex.: CPP abrange B+P e Construção)"
-                : undefined
-          }
+          note={mode === "proporcao" ? "Entre parênteses, o total de atendimentos" : undefined}
           actions={
             <Segmented
               small
@@ -997,10 +765,7 @@ function Sectors({
             ))}
           </div>
         </Panel>
-        <Panel
-          title={`Concentração de horas por ${nivel}`}
-          note={level === "grupos" ? "Horas e participação no total · CRs se sobrepõem" : "Horas e participação no total"}
-        >
+        <Panel title={`Concentração de horas por ${nivel}`}>
           {hours ? (
             totalHoras > 0 ? (
               <div style={{ height }}>
@@ -1115,7 +880,7 @@ function Sectors({
 function CargaCell({ f }: { f: IndFuncionario }) {
   if (!f.carga.disponivel) return <span className="ind-muted">—</span>;
   const c = f.carga;
-  if (c.dias_com_apropriacao === 0) return <span className="ind-muted">Sem dias no período</span>;
+  if (c.dias_com_apropriacao === 0) return <span className="ind-muted" title="Sem dias com apropriação no período">—</span>;
   return (
     <span className="ind-carga">
       <DistBar
@@ -1194,63 +959,49 @@ function EmployeeDetail({
         ) : null}
       </div>
 
-      {hours && carga.length === 0 ? (
-        <div className="ind-detail-block">
-          <h3 className="ind-subtitle">Horas por período</h3>
-          <EvolutionChart evolucao={detail.evolucao} hoursAvailable={hours} split syncId="ind-funcionario" />
-          <p className="ind-note">Carga diária: sem dias com apropriação no período.</p>
-        </div>
-      ) : null}
-
       {hours && carga.length > 0 ? (
-        <div className="ind-grid-2">
-          <div className="ind-detail-block">
-            <h3 className="ind-subtitle">Carga diária</h3>
-            {c && c.dias_com_apropriacao > 0 ? (
-              <ul className="ind-chips">
-                <li className="ok">{plural(c.dias_normal, "dia", "dias")} até 8 h</li>
-                <li className="warn">{plural(c.dias_atencao, "dia", "dias")} entre 8 h e 10 h</li>
-                <li className="late">{plural(c.dias_excesso, "dia", "dias")} acima de 10 h</li>
-              </ul>
-            ) : null}
-            <div className="ind-chart">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={carga} margin={{ top: 12, right: 8, bottom: 0, left: -10 }} barCategoryGap="12%">
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={COLOR.grid} />
-                  <XAxis dataKey="rotulo" tick={AXIS_TICK} minTickGap={12} tickLine={false} />
-                  <YAxis tick={AXIS_TICK} width={40} axisLine={false} tickLine={false} domain={yCarga.domain} ticks={yCarga.ticks} />
-                  <Tooltip
-                    cursor={CURSOR}
-                    content={({ active, payload }) => {
-                      const p = active ? (payload?.[0]?.payload as (typeof carga)[number] | undefined) : undefined;
-                      if (!p) return null;
-                      return (
-                        <TipBox
-                          title={`${fmtDate(p.data)} · ${fmtWeekday(p.data)}`}
-                          rows={[
-                            ["Horas no dia", `${fmtNum(p.horas)} h`],
-                            ["Como responsável", `${fmtNum(p.horas_responsavel)} h`],
-                            ["Como participante", `${fmtNum(p.horas_participante)} h`],
-                          ]}
-                          foot={SITUACAO_CARGA[p.situacao]}
-                        />
-                      );
-                    }}
-                  />
-                  <ReferenceLine y={8} stroke={COLOR.warn} strokeDasharray="4 4" label={{ value: "8 h", position: "insideTopLeft", fontSize: 10, fill: COLOR.axis }} />
-                  <ReferenceLine y={10} stroke={COLOR.late} strokeDasharray="4 4" label={{ value: "10 h", position: "insideTopLeft", fontSize: 10, fill: COLOR.axis }} />
-                  <Bar dataKey="horas" name="Horas no dia" maxBarSize={22} radius={[2, 2, 0, 0]}>
-                    {carga.map((r) => (
-                      <Cell key={r.data} fill={r.situacao === "excesso" ? COLOR.late : r.situacao === "atencao" ? COLOR.warn : COLOR.hours} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-          <div className="ind-detail-block">
-            <h3 className="ind-subtitle">Horas por período</h3>
-            <EvolutionChart evolucao={detail.evolucao} hoursAvailable={hours} split syncId="ind-funcionario" />
+        <div className="ind-detail-block">
+          <h3 className="ind-subtitle">Carga diária</h3>
+          {c && c.dias_com_apropriacao > 0 ? (
+            <ul className="ind-chips">
+              <li className="ok">{plural(c.dias_normal, "dia", "dias")} até 8 h</li>
+              <li className="warn">{plural(c.dias_atencao, "dia", "dias")} entre 8 h e 10 h</li>
+              <li className="late">{plural(c.dias_excesso, "dia", "dias")} acima de 10 h</li>
+            </ul>
+          ) : null}
+          <div className="ind-chart">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={carga} margin={{ top: 12, right: 8, bottom: 0, left: -10 }} barCategoryGap="12%">
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={COLOR.grid} />
+                <XAxis dataKey="rotulo" tick={AXIS_TICK} minTickGap={12} tickLine={false} />
+                <YAxis tick={AXIS_TICK} width={40} axisLine={false} tickLine={false} domain={yCarga.domain} ticks={yCarga.ticks} />
+                <Tooltip
+                  cursor={CURSOR}
+                  content={({ active, payload }) => {
+                    const p = active ? (payload?.[0]?.payload as (typeof carga)[number] | undefined) : undefined;
+                    if (!p) return null;
+                    return (
+                      <TipBox
+                        title={`${fmtDate(p.data)} · ${fmtWeekday(p.data)}`}
+                        rows={[
+                          ["Horas no dia", `${fmtNum(p.horas)} h`],
+                          ["Como responsável", `${fmtNum(p.horas_responsavel)} h`],
+                          ["Como participante", `${fmtNum(p.horas_participante)} h`],
+                        ]}
+                        foot={SITUACAO_CARGA[p.situacao]}
+                      />
+                    );
+                  }}
+                />
+                <ReferenceLine y={8} stroke={COLOR.warn} strokeDasharray="4 4" label={{ value: "8 h", position: "insideTopLeft", fontSize: 10, fill: COLOR.axis }} />
+                <ReferenceLine y={10} stroke={COLOR.late} strokeDasharray="4 4" label={{ value: "10 h", position: "insideTopLeft", fontSize: 10, fill: COLOR.axis }} />
+                <Bar dataKey="horas" name="Horas no dia" maxBarSize={22} radius={[2, 2, 0, 0]}>
+                  {carga.map((r) => (
+                    <Cell key={r.data} fill={r.situacao === "excesso" ? COLOR.late : r.situacao === "atencao" ? COLOR.warn : COLOR.hours} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
           </div>
         </div>
       ) : null}
