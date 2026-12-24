@@ -31,9 +31,10 @@ import {
 import "./styles.css";
 
 type Screen = "funcionarios" | "empresas";
-type View = "consulta" | "indicadores";
+type View = "consulta" | "indicadores" | "financeiro";
 
 const Indicators = lazy(() => import("./Indicators"));
+const Financeiro = lazy(() => import("./Financeiro"));
 
 function formatDateLabel(value: string | null | undefined): string {
   if (!value) return "—";
@@ -1105,12 +1106,22 @@ export default function App() {
           >
             Indicadores
           </button>
+          <button
+            type="button"
+            className={view === "financeiro" ? "active" : ""}
+            aria-current={view === "financeiro" ? "page" : undefined}
+            onClick={() => setView("financeiro")}
+          >
+            Financeiro
+          </button>
         </nav>
       </header>
 
       <main className="main">
         {view === "indicadores" ? (
           <h1 className="sr-only">Indicadores</h1>
+        ) : view === "financeiro" ? (
+          <h1 className="sr-only">Financeiro</h1>
         ) : screen === "empresas" ? (
           <div className="screen-head">
             <button type="button" className="btn-back" onClick={goBack}>
@@ -1255,6 +1266,12 @@ export default function App() {
               onOpenEmployee={openFromIndicators}
               onSyncedAt={setSyncedAt}
             />
+          </Suspense>
+        ) : null}
+
+        {view === "financeiro" ? (
+          <Suspense fallback={<div className="banner info">Carregando dados financeiros…</div>}>
+            <Financeiro groupIds={selectedGroupIds} productIds={scopedProductIds} onSyncedAt={setSyncedAt} />
           </Suspense>
         ) : null}
 

@@ -544,6 +544,76 @@ function indicadoresPath(path: string, f: IndFiltro): string {
 export const fetchIndicadores = (f: IndFiltro, init?: RequestInit) =>
   api<IndicadoresResp>(indicadoresPath("/indicadores", f), init);
 
+export type FinFonte = {
+  rota?: string;
+  estado?: string;
+  detalhe?: string;
+  registros?: number;
+  [key: string]: unknown;
+};
+
+export type FinSeriePonto = { mes: string; valor: number; registros: number };
+
+export type FinDistItem = { id: string; nome: string; valor: number; registros: number; atendimentos: number };
+
+export type FinAtendimentoTop = {
+  atendimento_id: string;
+  empresa: string | null;
+  projeto: string | null;
+  status: string | null;
+  valor: number;
+  registros: number;
+  ultima_data: string | null;
+};
+
+export type FinStatusLinha = {
+  status: string;
+  atendimentos: number;
+  com_estimada: number;
+  receita_estimada: number;
+};
+
+export type FinanceiroResp = {
+  periodo: { inicio: string | null; fim: string | null };
+  atualizado_em: string | null;
+  disponivel: boolean;
+  fontes: Record<string, FinFonte>;
+  receita: {
+    fonte: string | null;
+    total: number;
+    registros: number;
+    registros_sem_data: number;
+    atendimentos: number;
+    empresas: number;
+    serie: FinSeriePonto[];
+    por_grupo: FinDistItem[];
+    por_projeto: FinDistItem[];
+    por_empresa: FinDistItem[];
+    empresas_total: number;
+    sem_empresa_valor: number;
+    maiores_atendimentos: FinAtendimentoTop[];
+  } | null;
+  valor_atendimentos: {
+    atendimentos: number;
+    com_estimada: number;
+    por_status: FinStatusLinha[];
+    aceitos_no_periodo: {
+      atendimentos: number;
+      com_estimada: number;
+      receita_estimada: number;
+      serie_estimada: FinSeriePonto[];
+    };
+    estimada_diagnostico: {
+      comparados: number;
+      igual_registrada: number;
+    };
+  } | null;
+  sync_running: boolean;
+};
+
+export const fetchFinanceiro = (f: IndFiltro, init?: RequestInit) =>
+  api<FinanceiroResp>(indicadoresPath("/financeiro", f), init);
+
 export const fetchIndicadoresFuncionario = (employeeId: string, f: IndFiltro, init?: RequestInit) =>
   api<IndFuncionarioDetalhe>(
     indicadoresPath(`/indicadores/funcionarios/${encodeURIComponent(employeeId)}`, f),
