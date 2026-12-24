@@ -147,7 +147,7 @@ def _state_com_financeiro(fin: FinanceiroSnapshot | None):
     return state
 
 
-def _fin(atd_id: int, *, status="Aceito/Em execução", empresa="Empresa Alpha", aceite="2026-01-20", vf=None, ve=None):
+def _fin(atd_id: int, *, status="Aceito/Em execução", empresa="Empresa Alpha", aceite="2026-01-20", vf=None, ve=None, est=None):
     return FinAtendimento(
         atendimento_id=atd_id,
         status=status,
@@ -160,7 +160,7 @@ def _fin(atd_id: int, *, status="Aceito/Em execução", empresa="Empresa Alpha",
         data_conclusao=None,
         vlr_financeiro=vf,
         vlr_economico=ve,
-        receita_estimada=None,
+        receita_estimada=est,
         valor_hora=None,
     )
 
@@ -212,6 +212,21 @@ def test_payload_agrega_por_periodo_cr_projeto_e_empresa():
     assert sum(p["valor"] for p in sem_periodo["serie"]) == 1800.5
     assert sem_periodo["registros_sem_data"] == 1
     assert sem_periodo["sem_empresa_valor"] == 300.0
+
+
+def test_diagnostico_da_receita_estimada():
+    snap = _snapshot()
+    snap.atendimentos[0].receita_estimada = 1500.5  # igual à soma registrada do atendimento 100
+    snap.atendimentos[1].receita_estimada = 3.0  # menor que os 350 registrados do atendimento 101
+    valores = build_financeiro_payload(
+        _state_com_financeiro(snap), selected_group_ids=None, selected_product_ids=None, inicio=None, fim=None
+    )["valor_atendimentos"]
+    diag = valores["estimada_diagnostico"]
+    assert diag["atendimentos_com_campo"] == 2
+    assert diag["positivos_ate_10"] == 1
+    assert (diag["igual_registrada"], diag["maior_que_registrada"], diag["menor_que_registrada"]) == (1, 0, 1)
+    assert valores["aceitos_no_periodo"]["receita_estimada"] == 1503.5
+    assert valores["com_estimada"] == 2
 
 
 def test_payload_respeita_filtro_de_cr():
