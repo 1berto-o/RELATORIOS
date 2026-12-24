@@ -115,6 +115,20 @@ def test_indicadores_sem_grafico_de_evolucao_e_textos_redundantes():
     assert "Horas e participação no total" not in indicators
 
 
+def test_area_financeiro_separa_conceitos_sem_valores_inexistentes():
+    src = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    app = (src / "App.tsx").read_text(encoding="utf-8")
+    fin = (src / "Financeiro.tsx").read_text(encoding="utf-8")
+
+    assert 'lazy(() => import("./Financeiro"))' in app
+    assert 'setView("financeiro")' in app
+    assert "Receita registrada no período" in fin
+    assert "Receita estimada" in fin
+    # Recebimentos/pendências não são fornecidos pela API: só aparecem como limitação.
+    assert 'label="Recebido' not in fin and 'label="Valor pendente' not in fin
+    assert "não são estimados" in fin
+
+
 def test_mobile_css_single_consultant_column():
     css = (
         Path(__file__).resolve().parents[2] / "frontend" / "src" / "styles.css"

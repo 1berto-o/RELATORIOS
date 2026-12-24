@@ -1920,10 +1920,13 @@ input {
 @media (max-width: 767px) {
   .view-nav {
     width: 100%;
+    flex-wrap: nowrap;
   }
 
   .view-nav button {
     flex: 1;
+    min-width: 0;
+    padding: 0.5rem 0.35rem;
   }
 
   .ind-toolbar {
@@ -1976,4 +1979,103 @@ input {
   .ind-period select {
     flex: 1;
   }
+}
+
+/* —— Financeiro —— */
+/* Quatro cards: 4 colunas no desktop, 2 × 2 abaixo disso (sem card órfão). */
+.ind-kpis.fin-kpis {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ind-kpis.fin-kpis > .ind-kpi,
+.ind-kpis.fin-kpis > .ind-kpi:first-child,
+.ind-kpis.fin-kpis > .ind-kpi:nth-child(-n + 2) {
+  grid-column: auto;
+}
+
+@media (min-width: 1100px) {
+  .ind-kpis.fin-kpis {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+}
+
+.fin-rank {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.7rem;
+}
+
+.fin-rank li {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.fin-rank-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  font-size: 0.88rem;
+}
+
+.fin-rank-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+
+.fin-rank-head strong {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.fin-rank-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--neutral-bg);
+  overflow: hidden;
+}
+
+.fin-rank-track span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+}
+
+.fin-rank-meta {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.fin-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.fin-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.5rem 0.7rem;
+  background: #fff;
+}
+
+.fin-value {
+  flex-shrink: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--brand-deep);
 }
